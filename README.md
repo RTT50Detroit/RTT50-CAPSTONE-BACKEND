@@ -99,6 +99,8 @@ Ensure you have the following installed in your environment:
    npm run start
    ```
 
+For automatic restarts during local development, use `npm run dev`.
+
 The server automatically creates or promotes the master account on startup
 when `MASTER_EMAIL` and `MASTER_PASSWORD` are configured. This is useful on
 hosting plans without shell access. To create or promote it manually in a
@@ -106,6 +108,14 @@ local environment, run:
 ```bash
 npm run create-master
 ```
+
+### Deployment
+
+Configure the hosting service to use the repository root (the directory
+containing `package.json`) as its source/working directory. Use `npm ci` as
+the build command and `npm start` as the start command. If npm reports that
+`/app/package.json` is missing, check the service's source directory and deployed
+files. Configure a writable npm cache if it also reports cache permission errors.
 
 ### Environment Variables
 

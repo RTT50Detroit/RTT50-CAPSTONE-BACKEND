@@ -7,7 +7,8 @@
   },
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "nodemon server.mjs",
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
     "create-master": "node scripts/createMaster.mjs",
     "seed-feedback": "node scripts/seedFeedback.mjs"
   },
