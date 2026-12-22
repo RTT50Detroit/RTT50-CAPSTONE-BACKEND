@@ -37,6 +37,8 @@ app.use(cors({
       'http://localhost:5173',
       'https://socialmatchmaker.netlify.app',
       'https://socialmatchapp.onrender.com',
+      'https://9rryctnmw1.preview.c39.airoapp.ai/',
+      'https://socialmatchapp.tigerhost.domains',
       ...(process.env.ALLOWED_ORIGINS
           ? process.env.ALLOWED_ORIGINS.split(',').map((value) => value.trim())
           : []),
