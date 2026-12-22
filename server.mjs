@@ -10,7 +10,25 @@ import Registration from './models/registration.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
 
-const envFile = process.env.APP_ENV === 'production' || process.env.NODE_ENV === 'production' ? '.env.production' : '.env.development';
+// const envFile = process.env.NODE_ENV === 'production' ? '.env.production' : '.env.development';
+
+const isProduction = process.env.APP_ENV === 'production' ||
+  process.env.NODE_ENV === 'production';
+const envFile = isProduction ? '.env.production' : '.env.development';
+
+for (const file of [envFile, '.env']) {
+  config({ path: file });
+}
+
+if (!process.env.JWT_SECRET) {
+  if (isProduction) {
+    throw new Error('JWT_SECRET must be set in production');
+  }
+  process.env.JWT_SECRET = 'dev-local-jwt-secret';
+}
+for (const file of [envFile, '.env']) {
+  config({ path: file });
+}
 
 if (!process.env.JWT_SECRET) {
   // Local development fallback so login and protected note routes can work when no
