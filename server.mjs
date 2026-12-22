@@ -37,7 +37,7 @@ if (!process.env.JWT_SECRET) {
 }
 
 const app = express();
-const port = process.env.PORT || 5000;
+const db_port = process.env.PORT || 5000;
 const backendDirectory = path.dirname(fileURLToPath(import.meta.url));
 const publicDirectory = path.join(backendDirectory, 'public');
 const legacyUploadDirectory = path.join(backendDirectory, 'routes', 'uploads');
@@ -173,6 +173,6 @@ app.use((req, res) => {
 });
 
 // Starts the server
-app.listen(port, () => {
-  logger.info(`Server is running on http://localhost:${port}`);
+app.listen(db_port, () => {
+  logger.info(`Server is running on http://localhost:${db_port}`);
 });
