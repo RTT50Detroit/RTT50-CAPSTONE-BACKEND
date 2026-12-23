@@ -16,6 +16,7 @@ import './models/resumeInvite.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
 import { caseInsensitiveRegexp } from './utils/caseInsensitiveRegexp.mjs';
+import { corsOptions } from './config/frontend.mjs';
 
 const isProduction = process.env.APP_ENV === 'production' ||
   process.env.NODE_ENV === 'production';
@@ -36,27 +37,7 @@ await conn();
 await ensureMasterUser();
 startEligibilitySweep();
 
-app.use(cors({
-  origin: function (origin, callback) {
-    const allowedOrigins = [
-      'http://localhost:5173',
-      // 'https://socialmatchmaker.netlify.app',
-      // 'https://socialmatchapp.onrender.com',
-      'https://9rryctnmw1.preview.c39.airoapp.ai/',
-      'https://socialmatchapp.tigerhost.domains',
-      ...(process.env.ALLOWED_ORIGINS
-          ? process.env.ALLOWED_ORIGINS.split(',').map((value) => value.trim())
-          : []),
-    ];
-    if (!origin || allowedOrigins.includes(origin)) {
-      callback(null, true);
-    } else {
-      callback(new Error('Not allowed by CORS'));
-    }
-  },
-  methods: ['GET', 'PUT', 'PATCH', 'POST', 'DELETE'],
-  credentials: true, // Support for cookies/auth headers
-}));
+app.use(cors(corsOptions));
 app.use(express.json());
 
 const MemberRoutes = await import('./routes/memberRoutes.mjs').then(

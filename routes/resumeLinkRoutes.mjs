@@ -10,6 +10,7 @@ import { MINIMUM_AGE } from '../config/policy.mjs';
 import { parseDateOfBirth, validateDateOfBirth } from '../utils/age.mjs';
 import { Op } from 'sequelize';
 import { sequelize } from '../config/db.mjs';
+import { frontendUrl } from '../config/frontend.mjs';
 
 // The Relationship Resume is the front door. After a person publishes a resume there, its
 // server asks for an invite here (shared secret). The person then joins, and the resume link
@@ -78,11 +79,10 @@ router.post('/invites', requireIntegrationSecret, async (req, res) => {
       declaredDateOfBirth: parseDateOfBirth(String(req.body.dateOfBirth)),
       declaredSex,
     });
-    const frontend = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
     return res.status(201).json({
       invite,
       expiresAt,
-      joinUrl: `${frontend}/join?invite=${encodeURIComponent(invite)}`,
+      joinUrl: `${frontendUrl}/join?invite=${encodeURIComponent(invite)}`,
     });
   } catch (error) {
     console.error('Failed to create resume invite:', error.message);

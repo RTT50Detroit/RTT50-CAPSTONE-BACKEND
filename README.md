@@ -157,14 +157,14 @@ DB_SSL=true
 DB_SSL_REJECT_UNAUTHORIZED=false
 JWT_SECRET=<secret_for_tokens>
 ALLOWED_ORIGINS=<comma_separated_allowed_origins>
-FRONTEND_URL=https://socialmatchapp.onrender.com
-BACKEND_URL=https://socialmatchbackend.onrender.com
+FRONTEND_URL=https://socialmatch.tigerhost.domains
+BACKEND_URL=https://smbe.tigerhost.domains
 GOOGLE_CLIENT_ID=<google_client_id>
 GOOGLE_CLIENT_SECRET=<google_client_secret>
-GOOGLE_CALLBACK_URL=https://socialmatchbackend.onrender.com/api/auth/google/callback
+GOOGLE_CALLBACK_URL=https://smbe.tigerhost.domains/api/auth/google/callback
 GITHUB_CLIENT_ID=<github_client_id>
 GITHUB_CLIENT_SECRET=<github_client_secret>
-GITHUB_CALLBACK_URL=https://socialmatchbackend.onrender.com/api/auth/github/callback
+GITHUB_CALLBACK_URL=https://smbe.tigerhost.domains/api/auth/github/callback
 MASTER_EMAIL=<master_account_email>
 MASTER_PASSWORD=<master_account_password>
 ```
@@ -202,7 +202,12 @@ The migration needs MongoDB access only on the machine running the command;
 
 Google and GitHub are the supported social sign-in providers. Both are optional;
 only providers with complete credentials are shown on the frontend. Register
-the callback URLs exactly as listed above. Keep all client secrets and
+the callback URLs exactly as listed above. Set `NODE_ENV=production` and
+`FRONTEND_URL` to the actual Social Match frontend origin in the backend hosting
+settings; OAuth redirects and resume invite links use this value. The production
+default is `https://socialmatch.tigerhost.domains`; local development defaults to
+`http://localhost:5173`. Rebuild and deploy the frontend with
+`VITE_APP_BASE_URL=https://smbe.tigerhost.domains`. Keep all client secrets and
 `JWT_SECRET` in the hosting provider's secret environment settings; never put
 them in frontend variables or commit them to the repository.
 

@@ -6,9 +6,9 @@ import Registration from '../models/registration.mjs';
 import AgeBlock, { hashIdentifier } from '../models/ageBlock.mjs';
 import { createSessionPayload } from '../utils/session.mjs';
 import { Op, fn, col, where } from 'sequelize';
+import { frontendUrl } from '../config/frontend.mjs';
 
 const router = express.Router();
-const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
 const isProduction = process.env.NODE_ENV === 'production';
 const cookieName = 'sm_session';
 const stateCookie = 'sm_oauth_state';
