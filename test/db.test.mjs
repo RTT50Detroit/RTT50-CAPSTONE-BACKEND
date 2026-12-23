@@ -1,6 +1,32 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { sequelize } from '../config/db.mjs';
+import Registration from '../models/registration.mjs';
+import Note from '../models/note.mjs';
+import Feedback from '../models/feedback.mjs';
+
+test('TEXT defaults are applied by the models without database defaults', async () => {
+  const generator = sequelize.getQueryInterface().queryGenerator;
+  for (const model of [Registration, Note, Feedback]) {
+    for (const attribute of Object.values(model.rawAttributes)) {
+      if (attribute.type.key === 'TEXT' && attribute.defaultValue !== undefined) {
+        assert.doesNotMatch(generator.attributeToSQL(attribute), /\bDEFAULT\b/i);
+      }
+    }
+  }
+
+  const member = Registration.build({
+    name: 'Test', email: 'test@example.invalid', createdAt: new Date(), updatedAt: new Date(),
+  });
+  assert.deepEqual(member.oauthAccounts, []);
+  assert.deepEqual(member.hobbies, []);
+  assert.deepEqual(member.links, []);
+  assert.equal(member.aboutMe, '');
+  assert.equal(Note.build({ user: '123', content: 'Test' }).title, 'Untitled entry');
+  assert.deepEqual(Feedback.build({ author: '123', title: 'Test', category: 'Product idea', content: 'Test' }).replies, []);
+  await member.validate();
+});
 
 test('database settings are read after loading the environment', () => {
   const result = spawnSync(process.execPath, [

@@ -15,6 +15,7 @@ import './models/note.mjs';
 import './models/resumeInvite.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
+import { caseInsensitiveRegexp } from './utils/caseInsensitiveRegexp.mjs';
 
 const isProduction = process.env.APP_ENV === 'production' ||
   process.env.NODE_ENV === 'production';
@@ -113,31 +114,31 @@ app.get('/', async (req, res) => {
   try {
     const { gender, minAge, maxAge } = req.query;
     const query = {};
-    const ageFilters = [];
+    const conditions = [];
 
     if (gender) {
       const normalizedGender = String(gender).trim().toLowerCase();
       if (['male', 'female'].includes(normalizedGender)) {
-        query.gender = { [Op.regexp]: `(?i)${normalizedGender}` };
+        conditions.push(caseInsensitiveRegexp('gender', normalizedGender));
       }
     }
 
     if (minAge !== undefined && minAge !== '') {
       const parsedMinAge = Number(minAge);
       if (!Number.isNaN(parsedMinAge)) {
-        ageFilters.push({ age: { [Op.gte]: parsedMinAge } });
+        conditions.push({ age: { [Op.gte]: parsedMinAge } });
       }
     }
 
     if (maxAge !== undefined && maxAge !== '') {
       const parsedMaxAge = Number(maxAge);
       if (!Number.isNaN(parsedMaxAge)) {
-        ageFilters.push({ age: { [Op.lte]: parsedMaxAge } });
+        conditions.push({ age: { [Op.lte]: parsedMaxAge } });
       }
     }
 
-    if (ageFilters.length > 0) {
-      query[Op.and] = ageFilters;
+    if (conditions.length > 0) {
+      query[Op.and] = conditions;
     }
 
     const registrants = await Registration.findAll({ where: query, order: [['createdAt', 'DESC']] });

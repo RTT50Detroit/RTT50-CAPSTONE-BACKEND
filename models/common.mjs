@@ -21,7 +21,7 @@ export const timestamps = () => ({
 export const jsonField = (name, fallback = []) => ({
   type: DataTypes.TEXT('long'),
   allowNull: false,
-  defaultValue: JSON.stringify(fallback),
+  defaultValue: () => JSON.stringify(fallback),
   get() {
     const value = this.getDataValue(name);
     return value == null ? fallback : JSON.parse(value);

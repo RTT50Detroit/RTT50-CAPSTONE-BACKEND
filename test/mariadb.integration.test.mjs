@@ -104,12 +104,14 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     masterId = rows[0]._id;
     const members = await request('/api/members?name=MASTER', 'GET', undefined, token);
     assert.ok(members.some((member) => member._id === masterId && !('password' in member)));
-    const note = await request('/api/members/notes', 'POST', { title: 'Test', content: 'Test content' }, token);
+    const note = await request('/api/members/notes', 'POST', { content: 'Test content' }, token);
+    assert.equal(note.title, 'Untitled entry');
     const notes = await request('/api/members/notes', 'GET', undefined, token);
     assert.equal(notes[0]._id, note._id);
     const feedback = await request('/api/members/feedback', 'POST', {
       title: 'Test', category: 'Product idea', content: 'Test content',
     }, token);
+    assert.deepEqual(feedback.replies, []);
     const { reply } = await request(`/api/members/feedback/${feedback._id}/replies`, 'POST', { content: 'Reply' }, token);
     assert.equal(reply.author.name, 'Master User');
     await db.execute(
@@ -133,6 +135,11 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     const member = await request('/api/members', 'POST', {
       name: 'Test Member', age: 30, gender: 'male', email: memberEmail, password: 'integration-test-password',
     }, token);
+    const filtered = await request('/api/members/filter?name=MEMBER&gender=MALE', 'GET', undefined, token);
+    assert.ok(filtered.some((item) => item._id === member.member._id));
+    const home = await fetch(`${base}/?gender=MALE&minAge=21`);
+    assert.equal(home.status, 200);
+    assert.match(await home.text(), /Test Member/);
     const memberLogin = await request('/api/login', 'POST', {
       email: memberEmail, password: 'integration-test-password',
     });

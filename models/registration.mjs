@@ -27,7 +27,7 @@ const Registration = sequelize.define('Registration', {
   profileImage: DataTypes.TEXT('long'),
   isOnline: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   lastSeen: DataTypes.DATE(3),
-  aboutMe: { type: DataTypes.TEXT, allowNull: false, defaultValue: '', validate: { len: [0, 2000] } },
+  aboutMe: { type: DataTypes.TEXT, allowNull: false, defaultValue: () => '', validate: { len: [0, 2000] } },
   occupation: { type: DataTypes.STRING(120), allowNull: false, defaultValue: '', validate: { len: [0, 120] } },
   hobbies: {
     ...jsonField('hobbies'),
