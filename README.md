@@ -117,6 +117,31 @@ the build command and `npm start` as the start command. If npm reports that
 `/app/package.json` is missing, check the service's source directory and deployed
 files. Configure a writable npm cache if it also reports cache permission errors.
 
+#### GoDaddy Web Hosting with cPanel
+
+This application currently requires a reachable MongoDB database; GoDaddy's
+MariaDB database is not a drop-in replacement. The application and existing
+data must be migrated before it can use MariaDB instead.
+
+On a plan with cPanel's Node.js application feature:
+
+1. Upload the project to an application directory outside the public web root.
+2. Create a Node.js application using Node.js 20 or newer. Set its application
+   root to the project directory and its startup file to `app.cjs`.
+3. Install dependencies through cPanel's npm install action, or run `npm ci`
+   from the application directory if terminal access is available.
+4. Configure `NODE_ENV=production`, `MONGO_URI`, `JWT_SECRET`, and any other
+   required variables in cPanel's environment settings. Do not set `PORT`
+   unless the hosting provider instructs you to; the application uses the
+   assigned port.
+5. Start or restart the application in cPanel. Ensure the application directory
+   and its `logs` directory are writable by the application, and check cPanel
+   and application logs if startup fails.
+
+Use an externally hosted MongoDB instance accessible from the hosting account
+until the MariaDB migration is complete. Keep secrets in the hosting settings;
+do not commit production environment files.
+
 ### Environment Variables
 
 This project supports multiple environment configurations. Create `.env.development` or `.env.production` files depending on your environment. Add the following variables:
