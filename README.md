@@ -1,5 +1,5 @@
 # Backend Project - Social Match Makers
-https://socialmatch.onrender.com/
+https://smbe.tigerhost.domains/
 
 ## Table of Contents
 - [Overview](#overview)
