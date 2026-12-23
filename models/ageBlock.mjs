@@ -1,17 +1,16 @@
 import crypto from 'crypto';
-import mongoose from 'mongoose';
-
-// Hashed identifiers of people who failed the age check, so the same email or social
-// account cannot immediately retry. Raw emails and dates of birth are not stored.
-const ageBlockSchema = new mongoose.Schema({
-  identifierHash: { type: String, required: true, unique: true },
-}, { timestamps: true });
-
-const AgeBlockModel = mongoose.model('AgeBlockModel', ageBlockSchema);
+import { DataTypes } from 'sequelize';
+import { sequelize } from '../config/db.mjs';
+import { documentVersion, id, timestamps } from './common.mjs';
 
 export const hashIdentifier = (value) => crypto
     .createHash('sha256')
     .update(`${process.env.JWT_SECRET}:${String(value).toLowerCase()}`)
     .digest('hex');
 
-export default AgeBlockModel;
+export default sequelize.define('AgeBlock', {
+  _id: id(),
+  __v: documentVersion(),
+  ...timestamps(),
+  identifierHash: { type: DataTypes.STRING(64), allowNull: false, unique: true },
+}, { tableName: 'age_blocks' });

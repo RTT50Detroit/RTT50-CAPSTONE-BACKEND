@@ -14,8 +14,12 @@ dotenv.config();
 router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
   try {
     const [members, aboutMeEntries] = await Promise.all([
-      Registration.find({ ageVerified: true }).select('-password -role -dateOfBirth -email -emailVerified -oauthAccounts -policyVersion -policiesAcceptedAt -ageVerifiedAt').sort({ createdAt: -1 }).lean(),
-      AboutMe.find().lean(),
+      Registration.findAll({
+        where: { ageVerified: true },
+        attributes: { exclude: ['password', 'role', 'dateOfBirth', 'email', 'emailVerified', 'oauthAccounts', 'policyVersion', 'policiesAcceptedAt', 'ageVerifiedAt'] },
+        order: [['createdAt', 'DESC']],
+      }),
+      AboutMe.findAll(),
     ]);
     const aboutMeByUserId = new Map(
         aboutMeEntries.map((entry) => [String(entry.userId), entry.content || ''])
@@ -56,8 +60,8 @@ router.patch('/', authenticate, requireVerifiedMember, async (req, res) => {
     if (!Number.isInteger(parsedAge) || parsedAge < MINIMUM_AGE || parsedAge > MAXIMUM_AGE) {
       return res.status(400).json({ message: `Age must be a whole number between ${MINIMUM_AGE} and ${MAXIMUM_AGE}.` });
     }
-    const existing = await Registration.findById(req.user.id).select('age').lean();
-    if (existing?.age !== undefined && existing.age !== parsedAge) {
+    const existing = await Registration.findByPk(req.user.id, { attributes: ['age'] });
+    if (existing?.age != null && existing.age !== parsedAge) {
       return res.status(400).json({
         message: 'Age is based on your verified date of birth and cannot be changed.',
       });
@@ -95,7 +99,7 @@ router.patch('/', authenticate, requireVerifiedMember, async (req, res) => {
       return res.status(400).json({ message: 'Links must include a label and URL.' });
     }
     // The resume link is set only by a verified invite, so members cannot add or edit it here.
-    const current = await Registration.findById(req.user.id).select('links').lean();
+    const current = await Registration.findByPk(req.user.id, { attributes: ['links'] });
     updates.links = withProtectedResumeLink(
         links.map(({ label, url }) => ({ label: label.trim(), url: url.trim() }))
             .filter(({ label, url }) => label && url),
@@ -118,21 +122,19 @@ router.patch('/', authenticate, requireVerifiedMember, async (req, res) => {
 
   try {
     if (updates.aboutMe !== undefined) {
-      await AboutMe.findOneAndUpdate(
-          { userId: req.user.id },
-          { userId: req.user.id, content: updates.aboutMe },
-          { new: true, upsert: true, runValidators: true }
-      );
+      const [about] = await AboutMe.findOrCreate({
+        where: { userId: req.user.id }, defaults: { content: updates.aboutMe },
+      });
+      await about.update({ content: updates.aboutMe });
     }
-    const updatedUser = await Registration.findByIdAndUpdate(
-        req.user.id,
-        updates,
-        { new: true, runValidators: true },
-    ).select('-password -role -dateOfBirth');
+    const updatedUser = await Registration.findByPk(req.user.id, {
+      attributes: { exclude: ['password', 'role', 'dateOfBirth'] },
+    });
 
     if (!updatedUser) {
       return res.status(404).json({ message: 'Member not found.' });
     }
+    await updatedUser.update(updates);
 
     return res.send({
       message: 'Profile updated successfully.',

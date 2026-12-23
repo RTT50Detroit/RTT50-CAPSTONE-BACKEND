@@ -2,6 +2,10 @@ import express from 'express';
 import Feedback from '../models/feedback.mjs';
 import authenticate from '../middleware/authentication.mjs';
 import requireVerifiedMember from '../middleware/requireVerifiedMember.mjs';
+import crypto from 'crypto';
+import { Op } from 'sequelize';
+import { sequelize } from '../config/db.mjs';
+import Registration from '../models/registration.mjs';
 
 const router = express.Router();
 const categories = new Set([
@@ -11,30 +15,32 @@ const categories = new Set([
   'Community experience',
 ]);
 
-const presentAuthor = (author) => (
-  author ? { _id: author._id, name: author.name } : undefined
-);
-
-const presentReply = (reply) => ({
-  ...reply.toObject(),
-  author: presentAuthor(reply.author),
-  authorName: reply.author?.name,
-});
-
-const presentFeedback = (feedback) => ({
-  ...feedback.toObject(),
-  author: presentAuthor(feedback.author),
-  authorName: feedback.author?.name,
-  replies: feedback.replies.map(presentReply),
-});
+const presentFeedback = async (posts) => {
+  const ids = [...new Set(posts.flatMap((post) => [
+    post.author, ...post.replies.map((reply) => reply.author),
+  ]).filter(Boolean))];
+  const authors = await Registration.findAll({
+    where: { _id: { [Op.in]: ids } },
+    attributes: ['_id', 'name'],
+  });
+  const byId = new Map(authors.map((author) => [author._id, author.toJSON()]));
+  const presentReply = (reply) => ({
+    ...reply,
+    author: byId.get(reply.author),
+    authorName: byId.get(reply.author)?.name,
+  });
+  return posts.map((post) => ({
+    ...post.toJSON(),
+    author: byId.get(post.author),
+    authorName: byId.get(post.author)?.name,
+    replies: post.replies.map(presentReply),
+  }));
+};
 
 router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
   try {
-    const feedback = await Feedback.find()
-        .sort({ createdAt: -1 })
-        .populate('author', 'name')
-        .populate('replies.author', 'name');
-    return res.json(feedback.map(presentFeedback));
+    const feedback = await Feedback.findAll({ order: [['createdAt', 'DESC']] });
+    return res.json(await presentFeedback(feedback));
   } catch (error) {
     console.error('Error fetching feedback:', error);
     return res.status(500).json({ message: 'Failed to fetch feedback.' });
@@ -60,8 +66,8 @@ router.post('/', authenticate, requireVerifiedMember, async (req, res) => {
       category,
       content: trimmedContent,
     });
-    await feedback.populate('author', 'name');
-    return res.status(201).json(presentFeedback(feedback));
+    const [presented] = await presentFeedback([feedback]);
+    return res.status(201).json(presented);
   } catch (error) {
     console.error('Error creating feedback:', error);
     return res.status(500).json({ message: 'Failed to submit feedback.' });
@@ -75,16 +81,30 @@ router.post('/:id/replies', authenticate, requireVerifiedMember, async (req, res
   }
 
   try {
-    const feedback = await Feedback.findById(req.params.id);
+    if (content.length > 1000) {
+      return res.status(400).json({ message: 'Reply content must be at most 1000 characters.' });
+    }
+    const feedback = await sequelize.transaction(async (transaction) => {
+      const post = await Feedback.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!post) return null;
+      const now = new Date();
+      post.replies = [...post.replies, {
+        _id: crypto.randomBytes(12).toString('hex'),
+        author: req.user.id,
+        content,
+        createdAt: now,
+        updatedAt: now,
+      }];
+      await post.save({ transaction });
+      return post;
+    });
     if (!feedback) {
       return res.status(404).json({ message: 'Feedback post not found.' });
     }
 
-    feedback.replies.push({ author: req.user.id, content });
-    await feedback.save();
-    await feedback.populate('replies.author', 'name');
-    const reply = feedback.replies[feedback.replies.length - 1];
-    return res.status(201).json({ reply: presentReply(reply) });
+    const [presented] = await presentFeedback([feedback]);
+    const reply = presented.replies[presented.replies.length - 1];
+    return res.status(201).json({ reply });
   } catch (error) {
     console.error('Error creating feedback reply:', error);
     return res.status(500).json({ message: 'Failed to submit reply.' });

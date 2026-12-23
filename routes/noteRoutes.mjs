@@ -8,7 +8,7 @@ const noteTypes = new Set(['note', 'journal']);
 
 router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
   try {
-    const notes = await Note.find({ user: req.user.id }).sort({ createdAt: -1 });
+    const notes = await Note.findAll({ where: { user: req.user.id }, order: [['createdAt', 'DESC']] });
     res.json(notes);
   } catch (error) {
     res.status(500).json({ message: 'Failed to fetch notes.' });
@@ -47,19 +47,16 @@ router.put('/:id', authenticate, requireVerifiedMember, async (req, res) => {
   }
 
   try {
-    const note = await Note.findOneAndUpdate(
-        { _id: req.params.id, user: req.user.id },
-        {
-          title: title?.trim() || 'Untitled entry',
-          content: content?.trim(),
-          ...(type === undefined ? {} : { type }),
-        },
-        { new: true, runValidators: true }
-    );
+    const note = await Note.findOne({ where: { _id: req.params.id, user: req.user.id } });
 
     if (!note) {
       return res.status(404).json({ message: 'Note not found.' });
     }
+    await note.update({
+      title: title?.trim() || 'Untitled entry',
+      content: content?.trim(),
+      ...(type === undefined ? {} : { type }),
+    });
 
     res.json(note);
   } catch (error) {
@@ -69,10 +66,7 @@ router.put('/:id', authenticate, requireVerifiedMember, async (req, res) => {
 
 router.delete('/:id', authenticate, requireVerifiedMember, async (req, res) => {
   try {
-    const note = await Note.findOneAndDelete({
-      _id: req.params.id,
-      user: req.user.id,
-    });
+    const note = await Note.destroy({ where: { _id: req.params.id, user: req.user.id } });
 
     if (!note) {
       return res.status(404).json({ message: 'Note not found.' });

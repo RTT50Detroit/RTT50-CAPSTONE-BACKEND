@@ -1,5 +1,6 @@
 import express from 'express';
-import { config } from 'dotenv';
+import './config/env.mjs';
+import { Op } from 'sequelize';
 import conn from './config/db.mjs';
 import {logger} from './middleware/logger.mjs';
 
@@ -7,32 +8,21 @@ import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import Registration from './models/registration.mjs';
+import './models/about.mjs';
+import './models/ageBlock.mjs';
+import './models/feedback.mjs';
+import './models/note.mjs';
+import './models/resumeInvite.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
 
-// const envFile = process.env.NODE_ENV === 'production' ? '.env.production' : '.env.development';
-
 const isProduction = process.env.APP_ENV === 'production' ||
   process.env.NODE_ENV === 'production';
-const envFile = isProduction ? '.env.production' : '.env.development';
-
-for (const file of [envFile, '.env']) {
-  config({ path: file });
-}
 
 if (!process.env.JWT_SECRET) {
   if (isProduction) {
     throw new Error('JWT_SECRET must be set in production');
   }
-  process.env.JWT_SECRET = 'dev-local-jwt-secret';
-}
-for (const file of [envFile, '.env']) {
-  config({ path: file });
-}
-
-if (!process.env.JWT_SECRET) {
-  // Local development fallback so login and protected note routes can work when no
-  // environment secret is configured yet. Production should set JWT_SECRET explicitly.
   process.env.JWT_SECRET = 'dev-local-jwt-secret';
 }
 
@@ -128,29 +118,29 @@ app.get('/', async (req, res) => {
     if (gender) {
       const normalizedGender = String(gender).trim().toLowerCase();
       if (['male', 'female'].includes(normalizedGender)) {
-        query.gender = { $regex: new RegExp(normalizedGender, 'i') };
+        query.gender = { [Op.regexp]: `(?i)${normalizedGender}` };
       }
     }
 
     if (minAge !== undefined && minAge !== '') {
       const parsedMinAge = Number(minAge);
       if (!Number.isNaN(parsedMinAge)) {
-        ageFilters.push({ age: { $gte: parsedMinAge } });
+        ageFilters.push({ age: { [Op.gte]: parsedMinAge } });
       }
     }
 
     if (maxAge !== undefined && maxAge !== '') {
       const parsedMaxAge = Number(maxAge);
       if (!Number.isNaN(parsedMaxAge)) {
-        ageFilters.push({ age: { $lte: parsedMaxAge } });
+        ageFilters.push({ age: { [Op.lte]: parsedMaxAge } });
       }
     }
 
     if (ageFilters.length > 0) {
-      query.$and = ageFilters;
+      query[Op.and] = ageFilters;
     }
 
-    const registrants = await Registration.find(query).sort({ createdAt: -1 });
+    const registrants = await Registration.findAll({ where: query, order: [['createdAt', 'DESC']] });
     res.render('home', {
       registrants,
       filters: {

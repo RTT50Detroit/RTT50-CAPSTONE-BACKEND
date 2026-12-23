@@ -1,29 +1,44 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import mongoose from 'mongoose';
-import conn from '../config/db.mjs';
 
-test('reads the MongoDB URI when connecting, after environment setup', async () => {
-  const originalConnect = mongoose.connect;
-  const originalUri = process.env.MONGO_URI;
-  const uri = 'mongodb://localhost:27017/connection-test';
-  let receivedUri;
+test('database settings are read after loading the environment', () => {
+  const result = spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `const { sequelize } = await import('./config/db.mjs');
+     console.log(JSON.stringify({
+       host: sequelize.options.host,
+       port: sequelize.options.port,
+       ssl: sequelize.options.dialectOptions.ssl,
+     }));
+     await sequelize.close();`,
+  ], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env, DB_HOST: 'test-host', DB_PORT: '3307',
+      DB_SSL: 'true', DB_SSL_REJECT_UNAUTHORIZED: 'false',
+    },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    host: 'test-host',
+    port: 3307,
+    ssl: { rejectUnauthorized: false },
+  });
+});
 
-  mongoose.connect = async (value) => {
-    receivedUri = value;
-    return { connection: { host: 'localhost' } };
-  };
-  process.env.MONGO_URI = uri;
-
-  try {
-    await conn();
-    assert.equal(receivedUri, uri);
-  } finally {
-    mongoose.connect = originalConnect;
-    if (originalUri === undefined) {
-      delete process.env.MONGO_URI;
-    } else {
-      process.env.MONGO_URI = originalUri;
-    }
-  }
+test('invalid database ports fail before connecting', () => {
+  const result = spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    "await import('./config/db.mjs');",
+  ], {
+    cwd: process.cwd(),
+    env: { ...process.env, DB_PORT: 'invalid' },
+    encoding: 'utf8',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /DB_PORT must be a valid TCP port/);
 });

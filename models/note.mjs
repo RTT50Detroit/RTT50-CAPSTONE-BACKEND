@@ -1,30 +1,13 @@
-import mongoose from 'mongoose';
+import { DataTypes } from 'sequelize';
+import { sequelize } from '../config/db.mjs';
+import { documentVersion, id } from './common.mjs';
 
-const noteSchema = new mongoose.Schema({
-  user: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'User',
-    required: true
-  },
-  title: {
-  type: String,
-  default: 'Untitled entry',
-  trim: true,
-},
-  content: {
-    type: String,
-    required: true
-  },
-  type: {
-    type: String,
-    enum: ['note', 'journal'],
-    default: 'journal',
-    required: true
-  },
-  createdAt: {
-    type: Date,
-    default: Date.now
-  },
-});
-
-export default mongoose.model('Note', noteSchema);
+export default sequelize.define('Note', {
+  _id: id(),
+  __v: documentVersion(),
+  user: { type: DataTypes.STRING(24), allowNull: false },
+  title: { type: DataTypes.TEXT, allowNull: false, defaultValue: 'Untitled entry' },
+  content: { type: DataTypes.TEXT('long'), allowNull: false },
+  type: { type: DataTypes.STRING, allowNull: false, defaultValue: 'journal', validate: { isIn: [['note', 'journal']] } },
+  createdAt: { type: DataTypes.DATE(3), allowNull: false, defaultValue: DataTypes.NOW },
+}, { tableName: 'notes', timestamps: false });

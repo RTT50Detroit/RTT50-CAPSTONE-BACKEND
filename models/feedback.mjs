@@ -1,51 +1,14 @@
-import mongoose from 'mongoose';
+import { DataTypes } from 'sequelize';
+import { sequelize } from '../config/db.mjs';
+import { documentVersion, id, jsonField, timestamps } from './common.mjs';
 
-const replySchema = new mongoose.Schema({
-  author: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'RegistrationModel',
-    required: true,
-  },
-  content: {
-    type: String,
-    required: true,
-    trim: true,
-    maxlength: 1000,
-  },
-}, { timestamps: true });
-
-const feedbackSchema = new mongoose.Schema({
-  author: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'RegistrationModel',
-    required: true,
-  },
-  title: {
-    type: String,
-    required: true,
-    trim: true,
-    maxlength: 120,
-  },
-  category: {
-    type: String,
-    required: true,
-    enum: [
-      'Product idea',
-      'Something is not working',
-      'Love this',
-      'Community experience',
-    ],
-  },
-  content: {
-    type: String,
-    required: true,
-    trim: true,
-    maxlength: 2000,
-  },
-  replies: {
-    type: [replySchema],
-    default: [],
-  },
-}, { timestamps: true });
-
-export default mongoose.model('Feedback', feedbackSchema);
+export default sequelize.define('Feedback', {
+  _id: id(),
+  __v: documentVersion(),
+  ...timestamps(),
+  author: { type: DataTypes.STRING(24), allowNull: false },
+  title: { type: DataTypes.STRING(120), allowNull: false, validate: { notEmpty: true, len: [1, 120] } },
+  category: { type: DataTypes.STRING, allowNull: false, validate: { isIn: [['Product idea', 'Something is not working', 'Love this', 'Community experience']] } },
+  content: { type: DataTypes.TEXT, allowNull: false, validate: { notEmpty: true, len: [1, 2000] } },
+  replies: jsonField('replies'),
+}, { tableName: 'feedback' });

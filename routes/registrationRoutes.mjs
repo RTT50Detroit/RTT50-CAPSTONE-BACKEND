@@ -35,8 +35,8 @@ router.get('/filter', async (req, res) => {
       return res.status(400).json({ error: 'Invalid or missing gender filter parameter. Allowed values: male, female' });
     }
 
-    const filtered_data = await Registration.find({
-      gender: gender.toLowerCase(),
+    const filtered_data = await Registration.findAll({
+      where: { gender: gender.toLowerCase() },
     });
 
     if (filtered_data.length === 0) {
@@ -52,9 +52,9 @@ router.get('/filter', async (req, res) => {
 
 router.get('/:id', async (req, res) => {
   try {
-    const user = await Registration.findById(req.params.id); // Find user by ID
+    const user = await Registration.findByPk(req.params.id);
     if (!user) return res.status(404).json({ error: 'User not found' });
-    const safeUser = user.toObject();
+    const safeUser = user.toJSON();
     delete safeUser.password;
     res.json(withPresenceStatus(safeUser)); // Return user as JSON
   } catch (e) {
@@ -83,7 +83,7 @@ router.post('/', upload.single('photo'), async (req, res) => {
         process.env.JWT_SECRET,
         { expiresIn: '1h' },
     );
-    const safeUser = create.toObject();
+    const safeUser = create.toJSON();
     delete safeUser.password;
     res.status(201).json({ message: 'Registration successful!', token, profile: safeUser });
   }
@@ -103,9 +103,10 @@ router.put('/:id', upload.single('photo'), async (req, res) => {
         `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
     }
 
-    const updatedUser = await Registration.findByIdAndUpdate(req.params.id, updates, { new: true });
+    const updatedUser = await Registration.findByPk(req.params.id);
     if (!updatedUser) return res.status(404).json({ error: 'User not found' });
-    const safeUser = updatedUser.toObject();
+    await updatedUser.update(updates);
+    const safeUser = updatedUser.toJSON();
     delete safeUser.password;
     res.json(withPresenceStatus(safeUser));
   } catch (e) {

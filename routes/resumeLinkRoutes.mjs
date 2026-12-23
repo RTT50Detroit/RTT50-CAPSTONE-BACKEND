@@ -8,6 +8,8 @@ import { isResumeLabel } from '../utils/resumeLink.mjs';
 import { findIdentityMismatches } from '../utils/identityMatch.mjs';
 import { MINIMUM_AGE } from '../config/policy.mjs';
 import { parseDateOfBirth, validateDateOfBirth } from '../utils/age.mjs';
+import { Op } from 'sequelize';
+import { sequelize } from '../config/db.mjs';
 
 // The Relationship Resume is the front door. After a person publishes a resume there, its
 // server asks for an invite here (shared secret). The person then joins, and the resume link
@@ -90,7 +92,7 @@ router.post('/invites', requireIntegrationSecret, async (req, res) => {
 
 // GET /api/integrations/relationship-resume/status
 router.get('/status', authenticate, requireAdultMember, async (req, res) => {
-  const member = await Registration.findById(req.user.id).select('resumeSlug role').lean();
+  const member = await Registration.findByPk(req.user.id, { attributes: ['resumeSlug', 'role'] });
   return res.json({ resumeLinked: member?.role === 'master' || Boolean(member?.resumeSlug) });
 });
 
@@ -102,22 +104,27 @@ router.post('/claim', authenticate, requireAdultMember, async (req, res) => {
     return res.status(400).json({ message: 'A valid invite is required.' });
   }
   try {
-    const record = await ResumeInvite.findOneAndUpdate(
-        {
-          inviteHash: hashInvite(invite),
-          claimedBy: { $exists: false },
-          expiresAt: { $gt: new Date() },
-          attempts: { $lt: MAX_IDENTITY_ATTEMPTS },
-        },
-        { claimedBy: req.user.id },
-        { new: true },
-    );
+    const inviteHash = hashInvite(invite);
+    const record = await sequelize.transaction(async (transaction) => {
+      const [claimed] = await ResumeInvite.update(
+          { claimedBy: req.user.id },
+          { where: {
+            inviteHash,
+            claimedBy: null,
+            expiresAt: { [Op.gt]: new Date() },
+            attempts: { [Op.lt]: MAX_IDENTITY_ATTEMPTS },
+          }, transaction },
+      );
+      if (!claimed) return null;
+      return ResumeInvite.findOne({ where: { inviteHash, claimedBy: req.user.id }, transaction });
+    });
     if (!record) {
       return res.status(400).json({ message: 'That invite is invalid, expired or already used.' });
     }
 
-    const member = await Registration.findById(req.user.id)
-        .select('links resumeSlug name gender dateOfBirth oauthAccounts');
+    const member = await Registration.findByPk(req.user.id, {
+      attributes: ['_id', 'links', 'resumeSlug', 'name', 'gender', 'dateOfBirth', 'oauthAccounts', 'resumeLinkedAt', 'resumeIdentityVerifiedAt'],
+    });
     if (!member) {
       return res.status(404).json({ message: 'Member not found.' });
     }
@@ -131,9 +138,9 @@ router.post('/claim', authenticate, requireAdultMember, async (req, res) => {
       console.warn(`Resume identity mismatch for member ${member._id}: ${mismatches.join(', ')}`);
       // Keep the invite so the member can fix the problem and check again, within a small limit.
       if (retry) {
-        await ResumeInvite.updateOne({ _id: record._id }, { $inc: { attempts: 1 }, $unset: { claimedBy: 1 } });
+        await record.update({ attempts: record.attempts + 1, claimedBy: null });
       } else {
-        await ResumeInvite.deleteOne({ _id: record._id });
+        await record.destroy();
       }
       return res.status(409).json({
         code: 'IDENTITY_MISMATCH',
@@ -155,14 +162,14 @@ router.post('/claim', authenticate, requireAdultMember, async (req, res) => {
     try {
       await member.save();
     } catch (error) {
-      if (error.code === 11000) {
-        await ResumeInvite.updateOne({ _id: record._id }, { $unset: { claimedBy: 1 } });
+      if (error.name === 'SequelizeUniqueConstraintError') {
+        await record.update({ claimedBy: null });
         return res.status(409).json({ message: 'That resume is already linked to another member.' });
       }
       throw error;
     }
     // The declared details have done their job; remove them with the invite.
-    await ResumeInvite.deleteOne({ _id: record._id });
+    await record.destroy();
     return res.json({ message: 'Your resume was added to your profile.', memberId: member._id });
   } catch (error) {
     console.error('Failed to claim resume invite:', error.message);

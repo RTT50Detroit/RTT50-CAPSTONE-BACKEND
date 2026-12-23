@@ -10,6 +10,7 @@ import bcrypt from 'bcrypt';
 import AboutMe from '../models/about.mjs';
 import { withProtectedResumeLink } from '../utils/resumeLink.mjs';
 import upload from '../config/multer.mjs';
+import { Op } from 'sequelize';
 
 const router = express.Router();
 
@@ -18,10 +19,10 @@ const visibleMembers = (req) => (
   req.user?.role === 'master' ? {} : { ageVerified: true }
 );
 // Other members never see contact details, linked social accounts, or birth dates.
-const PRIVATE_FIELDS = '-password -role -email -emailVerified -oauthAccounts -dateOfBirth '
-  + '-ageVerifiedAt -policiesAcceptedAt -policyVersion';
+const PRIVATE_FIELDS = ['password', 'role', 'email', 'emailVerified', 'oauthAccounts', 'dateOfBirth',
+  'ageVerifiedAt', 'policiesAcceptedAt', 'policyVersion'];
 const hiddenFields = (req) => (
-  req.user?.role === 'master' ? '-password' : PRIVATE_FIELDS
+  req.user?.role === 'master' ? ['password'] : PRIVATE_FIELDS
 );
 
 // ========================== ROUTES ==========================
@@ -34,10 +35,10 @@ router.delete('/', authenticate, requireMaster, async (req, res) => {
     });
   }
   try {
-    const delete_all = await Member.deleteMany({});
+    const delete_count = await Member.destroy({ where: {} });
     logger.warn('Delete attempted: All data has been deleted!');
     console.warn('Delete attempted: All data has been deleted!');
-    return res.status(200).json({ message: 'All members have been deleted!', delete_count: delete_all.deletedCount });
+    return res.status(200).json({ message: 'All members have been deleted!', delete_count });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -49,10 +50,10 @@ router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
     const { name, age, gender, minAge, maxAge } = req.query;
     const filters = visibleMembers(req);
 
-    if (name) filters.name = { $regex: name, $options: 'i' };
+    if (name) filters.name = { [Op.regexp]: `(?i)${name}` };
 
     if (gender) {
-      filters.gender = { $regex: new RegExp(String(gender).trim(), 'i') };
+      filters.gender = { [Op.regexp]: `(?i)${String(gender).trim()}` };
     }
 
     if (age !== undefined && age !== '') {
@@ -68,20 +69,20 @@ router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
       if (minAge !== undefined && minAge !== '') {
         const parsedMinAge = Number(minAge);
         if (!Number.isNaN(parsedMinAge)) {
-          filters.age.$gte = parsedMinAge;
+          filters.age[Op.gte] = parsedMinAge;
         }
       }
 
       if (maxAge !== undefined && maxAge !== '') {
         const parsedMaxAge = Number(maxAge);
         if (!Number.isNaN(parsedMaxAge)) {
-          filters.age.$lte = parsedMaxAge;
+          filters.age[Op.lte] = parsedMaxAge;
         }
       }
     }
 
-    const results = (await Member.find(filters).select(hiddenFields(req)).lean())
-        .map(withPresenceStatus);
+    const results = (await Member.findAll({ where: filters, attributes: { exclude: hiddenFields(req) } }))
+        .map((member) => withPresenceStatus(member.toJSON()));
     return res.status(200).json(results);
   } catch (e) {
     res.status(500).json({ errors: e.message });
@@ -90,15 +91,12 @@ router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
 
 router.post('/presence', authenticate, async (req, res) => {
   try {
-    const member = await Member.findByIdAndUpdate(
-        req.user.id,
-        { isOnline: true, lastSeen: new Date() },
-        { new: true, select: '_id isOnline lastSeen' },
-    );
+    const member = await Member.findByPk(req.user.id, { attributes: ['_id', 'isOnline', 'lastSeen'] });
 
     if (!member) {
       return res.status(404).json({ error: 'Member not found' });
     }
+    await member.update({ isOnline: true, lastSeen: new Date() });
 
     return res.status(200).json(member);
   } catch (e) {
@@ -137,11 +135,11 @@ router.post('/', authenticate, requireMaster, upload.single('photo'), async (req
       role: 'member',
     });
     logger.info('New member created:', create);
-    const safeMember = create.toObject();
+    const safeMember = create.toJSON();
     delete safeMember.password;
     return res.status(201).json({ message: 'Member added successfully!', member: safeMember });
   } catch (e) {
-    if (e.code === 11000) {
+    if (e.name === 'SequelizeUniqueConstraintError') {
       return res.status(409).json({ error: 'A member with that email already exists.' });
     }
     res.status(500).json({ error: e.message });
@@ -159,15 +157,12 @@ router.put('/:id/password', authenticate, requireMaster, validate_route_param_id
   }
 
   try {
-    const updatedUser = await Member.findByIdAndUpdate(
-        req.params.id,
-        { password: await bcrypt.hash(password.trim(), 16) },
-        { new: true, runValidators: true, select: '_id email' },
-    );
+    const updatedUser = await Member.findByPk(req.params.id);
 
     if (!updatedUser) {
       return res.status(404).json({ error: 'Member not found' });
     }
+    await updatedUser.update({ password: await bcrypt.hash(password.trim(), 16) });
 
     return res.status(200).json({ message: 'Password reset successfully.' });
   } catch (e) {
@@ -186,7 +181,7 @@ router.put('/:id', authenticate, requireMaster, validate_route_param_id,
       updates.hobbies = JSON.parse(updates.hobbies);
     }
     if (updates.links !== undefined) {
-      const current = await Member.findById(req.params.id).select('links').lean();
+      const current = await Member.findByPk(req.params.id, { attributes: ['links'] });
       const incoming = typeof updates.links === 'string' ? JSON.parse(updates.links) : updates.links;
       updates.links = withProtectedResumeLink(incoming, current?.links);
     }
@@ -199,27 +194,23 @@ router.put('/:id', authenticate, requireMaster, validate_route_param_id,
 
     if (typeof updates.aboutMe === 'string') {
       updates.aboutMe = updates.aboutMe.trim();
-      await AboutMe.findOneAndUpdate(
-          { userId: req.params.id },
-          { userId: req.params.id, content: updates.aboutMe },
-          { upsert: true, runValidators: true },
-      );
+      const [about] = await AboutMe.findOrCreate({
+        where: { userId: req.params.id }, defaults: { content: updates.aboutMe },
+      });
+      await about.update({ content: updates.aboutMe });
     }
 
-    const update = await Member.findByIdAndUpdate(
-        req.params.id,
-        updates,
-        { new: true, runValidators: true },
-    );
+    const update = await Member.findByPk(req.params.id);
     if (!update) {
       return res.status(404).json({ error: 'Member not found' });
     }
-    const safeMember = update.toObject();
+    await update.update(updates);
+    const safeMember = update.toJSON();
     delete safeMember.password;
     logger.info(`Member with ID ${req.params.id} updated.`);
     return res.status(200).json({ message: 'Member updated successfully!', member: safeMember });
   } catch (e) {
-    if (e.code === 11000) {
+    if (e.name === 'SequelizeUniqueConstraintError') {
       return res.status(409).json({ error: 'A member with that email already exists.' });
     }
     res.status(500).json({ error: e.message });
@@ -234,13 +225,13 @@ router.delete('/:id', authenticate, validate_route_param_id, async (req, res) =>
     return res.status(403).json({ message: 'You can only delete your own account.' });
   }
   try {
-    const delete_one = await Member.findByIdAndDelete(req.params.id);
+    const delete_one = await Member.destroy({ where: { _id: req.params.id } });
     if (!delete_one) {
       return res.status(404).json({ error: 'Member not found' });
     }
     logger.warn(`Member with ID ${req.params.id} deleted.`);
     console.warn(`Member with ID ${req.params.id} deleted.`);
-    await AboutMe.deleteMany({ userId: req.params.id });
+    await AboutMe.destroy({ where: { userId: req.params.id } });
     return res.status(200).json({ message: 'Member deleted successfully!' });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -253,14 +244,14 @@ router.get('/filter', authenticate, requireVerifiedMember, async (req, res) => {
 
   try {
     const filters = visibleMembers(req);
-    if (name) filters.name = { $regex: new RegExp(name, 'i') };
+    if (name) filters.name = { [Op.regexp]: `(?i)${name}` };
 
     if (gender) {
       const normalizedGender = String(gender).trim().toLowerCase();
       if (!['male', 'female'].includes(normalizedGender)) {
         return res.status(400).json({ error: 'Invalid gender filter. Allowed: male, female' });
       }
-      filters.gender = { $regex: new RegExp(normalizedGender, 'i') };
+      filters.gender = { [Op.regexp]: `(?i)${normalizedGender}` };
     }
 
     if (age !== undefined && age !== '') {
@@ -276,20 +267,20 @@ router.get('/filter', authenticate, requireVerifiedMember, async (req, res) => {
       if (minAge !== undefined && minAge !== '') {
         const parsedMinAge = Number(minAge);
         if (!Number.isNaN(parsedMinAge)) {
-          filters.age.$gte = parsedMinAge;
+          filters.age[Op.gte] = parsedMinAge;
         }
       }
 
       if (maxAge !== undefined && maxAge !== '') {
         const parsedMaxAge = Number(maxAge);
         if (!Number.isNaN(parsedMaxAge)) {
-          filters.age.$lte = parsedMaxAge;
+          filters.age[Op.lte] = parsedMaxAge;
         }
       }
     }
 
-    const filtered_data = (await Member.find(filters).select(hiddenFields(req)).lean())
-        .map(withPresenceStatus);
+    const filtered_data = (await Member.findAll({ where: filters, attributes: { exclude: hiddenFields(req) } }))
+        .map((member) => withPresenceStatus(member.toJSON()));
     if (filtered_data.length === 0) {
       return res.status(404).json({ message: 'No members found matching the criteria.' });
     }
@@ -303,9 +294,11 @@ router.get('/filter', authenticate, requireVerifiedMember, async (req, res) => {
 // RETRIEVE BY ID
 router.get('/:id', authenticate, requireVerifiedMember, validate_route_param_id, async (req, res) => {
   try {
-    const member = await Member.findOne({ _id: req.params.id, ...visibleMembers(req) })
-        .select(hiddenFields(req)).lean();
-    const get_one = member && withPresenceStatus(member);
+    const member = await Member.findOne({
+      where: { _id: req.params.id, ...visibleMembers(req) },
+      attributes: { exclude: hiddenFields(req) },
+    });
+    const get_one = member && withPresenceStatus(member.toJSON());
     if (!get_one) {
       return res.status(404).json({ error: 'Member not found' });
     }

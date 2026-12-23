@@ -15,22 +15,11 @@ const ensureMasterUser = async () => {
   }
 
   const hashedPassword = await bcrypt.hash(password, 16);
-  const master = await Registration.findOneAndUpdate(
-      { email },
-      {
-        $set: {
-          email,
-          password: hashedPassword,
-          role: 'master',
-        },
-        $setOnInsert: {
-          name: 'Master User',
-          age: MINIMUM_AGE,
-          gender: 'other',
-        },
-      },
-      { new: true, upsert: true, runValidators: true },
-  );
+  const [master] = await Registration.findOrCreate({
+    where: { email },
+    defaults: { name: 'Master User', age: MINIMUM_AGE, gender: 'other', password: hashedPassword, role: 'master' },
+  });
+  await master.update({ password: hashedPassword, role: 'master' });
 
   console.log(`Master user ready: ${master.email}`);
 };

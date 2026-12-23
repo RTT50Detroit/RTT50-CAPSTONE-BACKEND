@@ -1,10 +1,5 @@
-import { config } from 'dotenv';
-import mongoose from 'mongoose';
-
-config({ path: process.env.NODE_ENV === 'production' ? '.env.production' : '.env.development' });
-config();
-
-const { default: conn } = await import('../config/db.mjs');
+import { Op } from 'sequelize';
+const { default: conn, sequelize } = await import('../config/db.mjs');
 const { default: Feedback } = await import('../models/feedback.mjs');
 const { default: Registration } = await import('../models/registration.mjs');
 
@@ -41,41 +36,29 @@ const seedFeedback = async () => {
 
   try {
     const author = await Registration.findOne({
-      $or: [
+      where: { [Op.or]: [
         { role: 'master' },
         ...(process.env.MASTER_EMAIL ? [{ email: process.env.MASTER_EMAIL.trim().toLowerCase() }] : []),
-      ],
-    }).select('_id');
+      ] },
+      attributes: ['_id'],
+    });
 
     if (!author) {
       throw new Error('No seed author found. Create a member or configure MASTER_EMAIL first.');
     }
 
-    const operations = samplePosts.map((post) => ({
-      updateOne: {
-        filter: { author: author._id, title: post.title },
-        update: {
-          $set: {
-            category: post.category,
-            content: post.content,
-          },
-          $setOnInsert: {
-            author: author._id,
-            title: post.title,
-            replies: [],
-          },
-        },
-        upsert: true,
-      },
-    }));
-
-    const result = await Feedback.bulkWrite(operations);
-    console.log(
-        `Feedback seed complete: ${result.upsertedCount} created, `
-        + `${result.modifiedCount} updated.`,
-    );
+    let createdCount = 0;
+    for (const post of samplePosts) {
+      const [feedback, created] = await Feedback.findOrCreate({
+        where: { author: author._id, title: post.title },
+        defaults: { category: post.category, content: post.content },
+      });
+      if (created) createdCount += 1;
+      else await feedback.update({ category: post.category, content: post.content });
+    }
+    console.log(`Feedback seed complete: ${createdCount} created, ${samplePosts.length - createdCount} updated.`);
   } finally {
-    await mongoose.disconnect();
+    await sequelize.close();
   }
 };
 

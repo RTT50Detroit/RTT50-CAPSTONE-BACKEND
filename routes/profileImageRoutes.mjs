@@ -32,7 +32,7 @@ router.get("/:id", async (req, res) => {
 
     try {
         // Find the user in the database using _id
-        const member = await RegistrationModel.findById(id);
+        const member = await RegistrationModel.findByPk(id);
 
         if (!member) {
             return res.status(404).json({
@@ -69,15 +69,12 @@ router.post("/:id", authenticate, upload.single("profileImage"), async (req, res
     const profileImage = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
 
     try {
-        const member = await RegistrationModel.findByIdAndUpdate(
-            id,
-            { profileImage },
-            { new: true }
-        );
+        const member = await RegistrationModel.findByPk(id);
 
         if (!member) {
             return res.status(404).json({ message: "Member not found" });
         }
+        await member.update({ profileImage });
 
         res.json({ message: "Profile image updated", profileImageUrl: member.profileImage });
     } catch (err) {

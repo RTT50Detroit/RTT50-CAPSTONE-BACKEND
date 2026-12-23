@@ -7,8 +7,9 @@ import { getIneligibilityReason, removeIneligibleMember } from '../utils/eligibi
 // With needResume, the member must also have a Relationship Resume linked through an invite.
 const createGate = ({ needResume }) => async (req, res, next) => {
   try {
-    const member = await Registration.findById(req.user?.id)
-        .select('email oauthAccounts role dateOfBirth age ageVerified gender policyVersion resumeSlug').lean();
+    const member = await Registration.findByPk(req.user?.id, {
+      attributes: ['_id', 'email', 'oauthAccounts', 'role', 'dateOfBirth', 'age', 'ageVerified', 'gender', 'policyVersion', 'resumeSlug'],
+    });
 
     if (!member) {
       return res.status(401).json({ message: 'Member account not found.' });

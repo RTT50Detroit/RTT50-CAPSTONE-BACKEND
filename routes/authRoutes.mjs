@@ -5,6 +5,7 @@ import bcrypt from 'bcrypt';
 import Registration from '../models/registration.mjs';
 import AgeBlock, { hashIdentifier } from '../models/ageBlock.mjs';
 import { createSessionPayload } from '../utils/session.mjs';
+import { Op, fn, col, where } from 'sequelize';
 
 const router = express.Router();
 const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
@@ -195,13 +196,14 @@ router.get('/:provider/callback', async (req, res) => {
       throw new Error('A verified email address is required for social sign-in.');
     }
 
-    const blocked = await AgeBlock.exists({
-      identifierHash: {
-        $in: [
+    const blocked = await AgeBlock.findOne({
+      where: { identifierHash: {
+        [Op.in]: [
           hashIdentifier(profile.email),
           hashIdentifier(`${provider}:${profile.subject}`),
         ],
-      },
+      } },
+      attributes: ['_id'],
     });
     if (blocked) {
       clearCookie(res, stateCookie);
@@ -210,10 +212,10 @@ router.get('/:provider/callback', async (req, res) => {
     }
 
     let member = await Registration.findOne({
-      $or: [
+      where: { [Op.or]: [
         { email: profile.email.toLowerCase() },
-        { oauthAccounts: { $elemMatch: { provider, subject: profile.subject } } },
-      ],
+        where(fn('JSON_CONTAINS', col('oauthAccounts'), JSON.stringify({ provider, subject: profile.subject })), 1),
+      ] },
     });
     if (!member) {
       member = await Registration.create({
@@ -226,22 +228,24 @@ router.get('/:provider/callback', async (req, res) => {
         }],
       });
     } else {
-      const linked = member.oauthAccounts.find((account) => (
+      const accounts = member.oauthAccounts;
+      const linked = accounts.find((account) => (
         account.provider === provider && account.subject === profile.subject
       ));
       if (linked) {
         // Refresh on every sign-in so the name always reflects what the provider says today.
         linked.reportedName = profile.reportedName;
       } else {
-        member.oauthAccounts.push({
+        accounts.push({
           provider, subject: profile.subject, email: profile.email, reportedName: profile.reportedName,
         });
         member.emailVerified = true;
       }
+      member.oauthAccounts = accounts;
       await member.save();
     }
 
-    await Registration.findByIdAndUpdate(member._id, {
+    await member.update({
       isOnline: true,
       lastSeen: new Date(),
     });
@@ -261,8 +265,9 @@ router.get('/session/current', async (req, res) => {
   if (!token) return res.status(401).json({ message: 'No active session.' });
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const member = await Registration.findById(payload.id)
-        .select('name email role ageVerified policyVersion').lean();
+    const member = await Registration.findByPk(payload.id, {
+      attributes: ['_id', 'name', 'email', 'role', 'ageVerified', 'policyVersion'],
+    });
     if (!member) {
       clearCookie(res, cookieName);
       return res.status(401).json({ message: 'Session expired.' });

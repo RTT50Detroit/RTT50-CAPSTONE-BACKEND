@@ -23,8 +23,7 @@ router.post(['/', '/login'], async (req, res) => {
   const { email, password } = req.body;
   try {
     // Find registrant by email
-    const registrant = await Registration.findOne({ email });
-    console.log('Registrant Found:', registrant);
+    const registrant = await Registration.findOne({ where: { email } });
 
     if (!registrant) {
       console.log('No registrant found with this email address!');
@@ -33,20 +32,17 @@ router.post(['/', '/login'], async (req, res) => {
 
     // Validate password
     const isPasswordValid = await bcrypt.compare(password, registrant.password);
-    console.log('Password Entered:', password);
-    console.log('Stored Hashed Password:', registrant.password);
 
     if (!isPasswordValid) {
       console.log('Password validation failed!');
       return res.status(401).json({ message: 'Invalid email or password.' });
     }
 
-    await Registration.findByIdAndUpdate(registrant._id, {
+    await registrant.update({
       isOnline: true,
       lastSeen: new Date(),
     });
 
-    console.log('JWT_SECRET:', process.env.JWT_SECRET);
     // Generate JWT Token
     const token = jwt.sign(
         createSessionPayload(registrant),
@@ -63,10 +59,10 @@ router.post(['/', '/login'], async (req, res) => {
 
 router.post('/logout', authenticate, async (req, res) => {
   try {
-    await Registration.findByIdAndUpdate(req.user.id, {
+    await Registration.update({
       isOnline: false,
       lastSeen: new Date(),
-    });
+    }, { where: { _id: req.user.id } });
     return res.status(204).send();
   } catch (err) {
     console.error('Error updating presence on logout:', err);

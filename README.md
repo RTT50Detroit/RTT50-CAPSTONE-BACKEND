@@ -37,10 +37,10 @@ This application is a backend for a social matching platform that helps users re
 - Personal notes feature for authenticated users to create, read, update, and delete notes.
 - About Me profile section for storing and updating user bio information.
 - Member card/profile views rendered through EJS templates for the app front end.
-- Dynamic home page that displays filtered registrant data from MongoDB.
+- Dynamic home page that displays filtered registrant data from MariaDB.
 - CORS configuration for secure local and deployment environment access.
 - Centralized request logging with custom Winston middleware.
-- MongoDB persistence using Mongoose models for users, profiles, notes, and related data.
+- MariaDB persistence for users, profiles, notes, and related data.
 
 ### Business Use Case
 
@@ -60,7 +60,7 @@ The app supports a matchmaking/social network workflow where members can:
 
 - **Node.js** - Runtime environment.
 - **Express.js** - Backend framework.
-- **MongoDB** with **Mongoose** - Database and ODM for data models.
+- **MariaDB** with **Sequelize** and **mysql2** - Database and models.
 - **EJS** - Embedded JavaScript templates.
 - **Middleware**: 
   - `cors` for handling cross-origin requests.
@@ -77,7 +77,7 @@ The app supports a matchmaking/social network workflow where members can:
 Ensure you have the following installed in your environment:
 - **Node.js** (v20.0.0 or above)
 - **npm** (Node Package Manager)
-- **MongoDB** (Running locally or as a cloud-based instance)
+- **MariaDB** 10.2.3 or newer (tested with 10.11)
 
 ### Installation
 
@@ -119,28 +119,28 @@ files. Configure a writable npm cache if it also reports cache permission errors
 
 #### GoDaddy Web Hosting with cPanel
 
-This application currently requires a reachable MongoDB database; GoDaddy's
-MariaDB database is not a drop-in replacement. The application and existing
-data must be migrated before it can use MariaDB instead.
-
 On a plan with cPanel's Node.js application feature:
 
-1. Upload the project to an application directory outside the public web root.
-2. Create a Node.js application using Node.js 20 or newer. Set its application
+1. Create a MariaDB database and user in cPanel and grant the user database
+   privileges, including creating tables and indexes.
+2. Upload the project to an application directory outside the public web root.
+3. Create a Node.js application using Node.js 20 or newer. Set its application
    root to the project directory and its startup file to `app.cjs`.
-3. Install dependencies through cPanel's npm install action, or run `npm ci`
+4. Install dependencies through cPanel's npm install action, or run `npm ci`
    from the application directory if terminal access is available.
-4. Configure `NODE_ENV=production`, `MONGO_URI`, `JWT_SECRET`, and any other
-   required variables in cPanel's environment settings. Do not set `PORT`
-   unless the hosting provider instructs you to; the application uses the
-   assigned port.
-5. Start or restart the application in cPanel. Ensure the application directory
+5. Configure `NODE_ENV=production`, the `DB_*` values below, `JWT_SECRET`, and
+   any other required variables in cPanel's environment settings. Use the actual
+   database host, database name, and username shown by cPanel, including any
+   account prefixes. Do not set `PORT` unless the hosting provider instructs
+   you to; the application uses the assigned port.
+6. If retaining existing MongoDB data, complete the migration below **before
+   starting the application**. Otherwise, start with the empty database.
+7. Start or restart the application in cPanel. Ensure the application directory
    and its `logs` directory are writable by the application, and check cPanel
-   and application logs if startup fails.
+   and application logs if startup fails. The application creates missing
+   tables and indexes on startup; it does not migrate existing columns.
 
-Use an externally hosted MongoDB instance accessible from the hosting account
-until the MariaDB migration is complete. Keep secrets in the hosting settings;
-do not commit production environment files.
+Keep secrets in the hosting settings; do not commit production environment files.
 
 ### Environment Variables
 
@@ -148,7 +148,13 @@ This project supports multiple environment configurations. Create `.env.developm
 ```plaintext
 NODE_ENV=development           # or production
 PORT=<server_port>             # Port number (default: 5000)
-MONGO_URI=<mongo_connection_uri>
+DB_HOST=<database_host>
+DB_PORT=3306
+DB_USER=<database_user>
+DB_PASSWORD=<database_password>
+DB_NAME=<database_name>
+DB_SSL=true
+DB_SSL_REJECT_UNAUTHORIZED=false
 JWT_SECRET=<secret_for_tokens>
 ALLOWED_ORIGINS=<comma_separated_allowed_origins>
 FRONTEND_URL=https://socialmatchapp.onrender.com
@@ -162,7 +168,37 @@ GITHUB_CALLBACK_URL=https://socialmatchbackend.onrender.com/api/auth/github/call
 MASTER_EMAIL=<master_account_email>
 MASTER_PASSWORD=<master_account_password>
 ```
-Replace `<mongo_connection_uri>` and other placeholders with your actual configuration details.
+Replace placeholders with your actual configuration details. `DB_PORT` defaults
+to 3306. TLS is enabled by default with certificate verification disabled, as
+in the supplied GoDaddy connection settings; this does **not** authenticate
+the database server. Set `DB_SSL_REJECT_UNAUTHORIZED=true` when the server
+certificate is trusted. Set `DB_SSL=false` only when the database server does
+not support TLS and the connection is otherwise appropriately protected.
+
+### Migrating existing MongoDB data
+
+The running application does not connect to MongoDB. To retain existing data,
+perform this one-time migration during the agreed maintenance window:
+
+1. Stop the old application and all MongoDB writers. Back up MongoDB and the
+   MariaDB target, and keep the old deployment available for rollback.
+2. Use a **new, empty** MariaDB database. From a machine that can reach both
+   databases, configure the `DB_*` variables above and set `MONGO_URI` to the
+   existing MongoDB URI including its database name. If running outside
+   GoDaddy, its remote database access rules must permit that machine.
+3. Run `npm ci`, then `npm run migrate-mongodb`. The command creates missing
+   InnoDB tables and copies registrations, about-me entries, notes, feedback,
+   resume invites, and age blocks in a transaction. It retains existing IDs,
+   reports unrecognized collections, and refuses to copy into nonempty target
+   tables. Unsupported fields, missing timestamps, or incompatible target
+   schemas stop the migration; an error rolls back copied rows.
+4. Compare the reported counts with the source and verify sign-in and
+   representative records before reopening the application. Keep the source
+   and backups until the cutover is verified. Do not resume writes to the old
+   database after cutover.
+
+The migration needs MongoDB access only on the machine running the command;
+`MONGO_URI` is not needed by the deployed application.
 
 Google and GitHub are the supported social sign-in providers. Both are optional;
 only providers with complete credentials are shown on the frontend. Register
@@ -207,7 +243,7 @@ Below are the available routes implemented in the backend:
 
 ### Static and Home Routes
 
-- The home route (`/`) provides a dynamic admin panel to render registrant data from a MongoDB collection.
+- The home route (`/`) provides a dynamic admin panel to render registrant data from MariaDB.
 - Static assets served from:
   - `/public`
   - `/views`
@@ -227,7 +263,7 @@ project-folder/
 │   └── logger.mjs       # Winston logger middleware
 │
 ├── models/
-│   └── registration.mjs # Mongoose model for registrants
+│   └── registration.mjs # MariaDB model for registrants
 │
 ├── routes/
 │   ├── memberRoutes.mjs

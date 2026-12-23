@@ -7,6 +7,7 @@ import AgeBlock, { hashIdentifier } from '../models/ageBlock.mjs';
 import { MINIMUM_AGE } from '../config/policy.mjs';
 import { calculateAge } from './age.mjs';
 import { logger } from '../middleware/logger.mjs';
+import { Op } from 'sequelize';
 
 // Deletes a member and everything they own, and blocks their email and social
 // identities from re-registering. Only hashes are kept.
@@ -14,17 +15,15 @@ export const removeIneligibleMember = async (member, reason) => {
   const identifiers = [member.email, ...(member.oauthAccounts || []).map(
       (account) => `${account.provider}:${account.subject}`)].filter(Boolean);
 
-  await Promise.all(identifiers.map((identifier) => AgeBlock.updateOne(
-      { identifierHash: hashIdentifier(identifier) },
-      { identifierHash: hashIdentifier(identifier) },
-      { upsert: true },
-  )));
+  await Promise.all(identifiers.map((identifier) => AgeBlock.findOrCreate({
+    where: { identifierHash: hashIdentifier(identifier) },
+  })));
   await Promise.all([
-    AboutMe.deleteMany({ userId: member._id }),
-    Note.deleteMany({ user: member._id }),
-    Feedback.deleteMany({ author: member._id }),
-    ResumeInvite.deleteMany({ claimedBy: member._id }),
-    Registration.deleteOne({ _id: member._id }),
+    AboutMe.destroy({ where: { userId: member._id } }),
+    Note.destroy({ where: { user: member._id } }),
+    Feedback.destroy({ where: { author: member._id } }),
+    ResumeInvite.destroy({ where: { claimedBy: member._id } }),
+    Registration.destroy({ where: { _id: member._id } }),
   ]);
   logger.warn(`Removed ineligible member ${member._id}: ${reason}`);
 };
@@ -53,8 +52,10 @@ export const getIneligibilityReason = (member, today = new Date()) => {
 
 // Removes every member who is under the minimum age. Safe to run repeatedly.
 export const removeIneligibleMembers = async () => {
-  const members = await Registration.find({ role: { $ne: 'master' } })
-      .select('email oauthAccounts role dateOfBirth age ageVerified gender').lean();
+  const members = await Registration.findAll({
+    where: { role: { [Op.ne]: 'master' } },
+    attributes: ['_id', 'email', 'oauthAccounts', 'role', 'dateOfBirth', 'age', 'ageVerified', 'gender'],
+  });
   let removed = 0;
 
   for (const member of members) {
@@ -75,4 +76,9 @@ export const startEligibilitySweep = () => {
   run();
   // Birthdays do not make anyone younger, but this also catches records changed by hand.
   setInterval(run, 24 * 60 * 60 * 1000).unref();
+  const expireInvites = () => ResumeInvite.destroy({
+    where: { expiresAt: { [Op.lte]: new Date() } },
+  }).catch((error) => logger.error(`Invite expiration failed: ${error.message}`));
+  expireInvites();
+  setInterval(expireInvites, 60 * 1000).unref();
 };

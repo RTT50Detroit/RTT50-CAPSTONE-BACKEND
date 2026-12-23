@@ -18,8 +18,9 @@ const messages = {
 
 // GET /api/members/age-verification - the signed-in member's verification status.
 router.get('/', authenticate, async (req, res) => {
-  const member = await Registration.findById(req.user.id)
-      .select('ageVerified policyVersion').lean();
+  const member = await Registration.findByPk(req.user.id, {
+    attributes: ['ageVerified', 'policyVersion'],
+  });
   if (!member) return res.status(404).json({ message: 'Member not found.' });
 
   return res.json({
@@ -35,7 +36,7 @@ router.post('/', authenticate, async (req, res) => {
   const { dateOfBirth, gender, confirmsAdult, acceptsPolicies } = req.body || {};
 
   try {
-    const member = await Registration.findById(req.user.id);
+    const member = await Registration.findByPk(req.user.id);
     if (!member) return res.status(404).json({ message: 'Member not found.' });
 
     if (confirmsAdult !== true || acceptsPolicies !== true) {

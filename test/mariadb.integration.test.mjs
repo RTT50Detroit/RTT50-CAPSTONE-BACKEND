@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+import { createHash, randomBytes } from 'node:crypto';
+import test from 'node:test';
+import mysql from 'mysql2/promise';
+
+const enabled = Boolean(process.env.TEST_DB_HOST && process.env.TEST_DB_NAME);
+
+test('application starts without MongoDB and serves MariaDB-backed routes', { skip: !enabled, timeout: 90000 }, async () => {
+  const database = process.env.TEST_DB_NAME;
+  assert.match(database, /_test$/, 'TEST_DB_NAME must identify a dedicated database ending in _test');
+  const config = {
+    host: process.env.TEST_DB_HOST,
+    port: Number(process.env.TEST_DB_PORT || 3306),
+    user: process.env.TEST_DB_USER,
+    password: process.env.TEST_DB_PASSWORD,
+    database,
+    ...(process.env.TEST_DB_SSL === 'true' ? { ssl: { rejectUnauthorized: false } } : {}),
+  };
+  const db = await mysql.createConnection(config);
+  const tables = ['registrations', 'about_me', 'notes', 'feedback', 'resume_invites', 'age_blocks'];
+  try {
+    const [existingTables] = await db.execute(
+        'SELECT table_name FROM information_schema.tables WHERE table_schema = ?',
+        [database],
+    );
+    const existing = new Set(existingTables.map((row) => row.table_name));
+    for (const table of tables) {
+      if (existing.has(table)) {
+        const [rows] = await db.query(`SELECT COUNT(*) AS count FROM \`${table}\``);
+        assert.equal(Number(rows[0].count), 0, `Test table ${table} must be empty`);
+      }
+    }
+  } catch (error) {
+    await db.end();
+    throw error;
+  }
+
+  const port = await new Promise((resolve, reject) => {
+    const listener = net.createServer();
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', () => {
+      const value = listener.address().port;
+      listener.close(() => resolve(value));
+    });
+  });
+  const email = `test-${randomBytes(8).toString('hex')}@example.invalid`;
+  const memberEmail = `test-${randomBytes(8).toString('hex')}@example.invalid`;
+  const slug = `test-${randomBytes(8).toString('hex')}`;
+  const env = {
+    ...process.env,
+    NODE_ENV: 'production',
+    APP_ENV: 'production',
+    PORT: String(port),
+    DB_HOST: config.host,
+    DB_PORT: String(config.port),
+    DB_USER: config.user,
+    DB_PASSWORD: config.password,
+    DB_NAME: database,
+    DB_SSL: process.env.TEST_DB_SSL === 'true' ? 'true' : 'false',
+    DB_SSL_REJECT_UNAUTHORIZED: 'false',
+    JWT_SECRET: 'integration-test-secret',
+    RESUME_INTEGRATION_SECRET: 'integration-test-integration-secret',
+    MASTER_EMAIL: email,
+    MASTER_PASSWORD: 'integration-test-password',
+  };
+  delete env.MONGO_URI;
+  const server = spawn(process.execPath, ['app.cjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  server.stdout.on('data', (chunk) => { output += chunk; });
+  server.stderr.on('data', (chunk) => { output += chunk; });
+  let masterId;
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    let ready = false;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      if (server.exitCode !== null || server.signalCode !== null) {
+        throw new Error(`Server exited during startup: ${output}`);
+      }
+      try {
+        ready = (await fetch(`${base}/api/auth/providers`)).ok;
+        if (ready) break;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    assert.ok(ready, `Server did not start: ${output}`);
+    const request = async (path, method, body, token) => {
+      const response = await fetch(`${base}${path}`, {
+        method,
+        headers: {
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const result = await response.json();
+      assert.ok(response.ok, `${method} ${path}: ${response.status} ${JSON.stringify(result)}`);
+      return result;
+    };
+    const { token } = await request('/api/login', 'POST', { email, password: 'integration-test-password' });
+    const [rows] = await db.execute('SELECT _id FROM registrations WHERE email = ?', [email]);
+    masterId = rows[0]._id;
+    const members = await request('/api/members?name=MASTER', 'GET', undefined, token);
+    assert.ok(members.some((member) => member._id === masterId && !('password' in member)));
+    const note = await request('/api/members/notes', 'POST', { title: 'Test', content: 'Test content' }, token);
+    const notes = await request('/api/members/notes', 'GET', undefined, token);
+    assert.equal(notes[0]._id, note._id);
+    const feedback = await request('/api/members/feedback', 'POST', {
+      title: 'Test', category: 'Product idea', content: 'Test content',
+    }, token);
+    const { reply } = await request(`/api/members/feedback/${feedback._id}/replies`, 'POST', { content: 'Reply' }, token);
+    assert.equal(reply.author.name, 'Master User');
+    await db.execute(
+        'UPDATE registrations SET dateOfBirth = ?, gender = ?, oauthAccounts = ? WHERE _id = ?',
+        ['1990-01-01 00:00:00', 'male', JSON.stringify([{ provider: 'google', subject: 'test', reportedName: 'Master User' }]), masterId],
+    );
+    const inviteResponse = await fetch(`${base}/api/integrations/relationship-resume/invites`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Integration-Secret': 'integration-test-integration-secret' },
+      body: JSON.stringify({ slug, name: 'Master User', sex: 'male', dateOfBirth: '1990-01-01' }),
+    });
+    assert.equal(inviteResponse.status, 201);
+    const { invite } = await inviteResponse.json();
+    const claim = () => fetch(`${base}/api/integrations/relationship-resume/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ invite }),
+    });
+    const claims = await Promise.all([claim(), claim()]);
+    assert.deepEqual(claims.map((response) => response.status).sort(), [200, 400]);
+    const member = await request('/api/members', 'POST', {
+      name: 'Test Member', age: 30, gender: 'male', email: memberEmail, password: 'integration-test-password',
+    }, token);
+    const memberLogin = await request('/api/login', 'POST', {
+      email: memberEmail, password: 'integration-test-password',
+    });
+    const underage = await fetch(`${base}/api/members/age-verification`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${memberLogin.token}` },
+      body: JSON.stringify({ dateOfBirth: '2010-01-01', gender: 'male', confirmsAdult: true, acceptsPolicies: true }),
+    });
+    assert.equal(underage.status, 403);
+    assert.equal((await underage.json()).code, 'UNDERAGE');
+    const [removed] = await db.execute('SELECT _id FROM registrations WHERE _id = ?', [member.member._id]);
+    assert.equal(removed.length, 0);
+    const hash = createHash('sha256').update(`integration-test-secret:${memberEmail}`).digest('hex');
+    const [blocked] = await db.execute('SELECT _id FROM age_blocks WHERE identifierHash = ?', [hash]);
+    assert.equal(blocked.length, 1);
+  } finally {
+    if (server.exitCode === null && server.signalCode === null) {
+      const exited = new Promise((resolve) => server.once('exit', resolve));
+      server.kill('SIGTERM');
+      await exited;
+    }
+    const [remainingTables] = await db.execute(
+        'SELECT table_name FROM information_schema.tables WHERE table_schema = ?',
+        [database],
+    );
+    const remaining = new Set(remainingTables.map((row) => row.table_name));
+    if (!masterId && remaining.has('registrations')) {
+      const [rows] = await db.execute('SELECT _id FROM registrations WHERE email = ?', [email]);
+      masterId = rows[0]?._id;
+    }
+    if (masterId) {
+      if (remaining.has('notes')) await db.execute('DELETE FROM notes WHERE user = ?', [masterId]);
+      if (remaining.has('feedback')) await db.execute('DELETE FROM feedback WHERE author = ?', [masterId]);
+      await db.execute('DELETE FROM registrations WHERE _id = ?', [masterId]);
+    }
+    if (remaining.has('registrations')) {
+      await db.execute('DELETE FROM registrations WHERE email = ?', [memberEmail]);
+    }
+    if (remaining.has('age_blocks')) {
+      const hash = createHash('sha256').update(`integration-test-secret:${memberEmail}`).digest('hex');
+      await db.execute('DELETE FROM age_blocks WHERE identifierHash = ?', [hash]);
+    }
+    if (remaining.has('resume_invites')) await db.execute('DELETE FROM resume_invites WHERE slug = ?', [slug]);
+    await db.end();
+  }
+});
