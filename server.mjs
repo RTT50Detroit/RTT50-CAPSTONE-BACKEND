@@ -16,6 +16,7 @@ import './models/resumeInvite.mjs';
 import './models/resumeInviteBinding.mjs';
 import './models/oauthHandoff.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
+import promoteMasterUsers from './utils/promoteMasterUsers.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
 import { caseInsensitiveRegexp } from './utils/caseInsensitiveRegexp.mjs';
 import { SEX_FILTERS } from './utils/sexFilter.mjs';
@@ -38,6 +39,7 @@ const publicDirectory = path.join(backendDirectory, 'public');
 const legacyUploadDirectory = path.join(backendDirectory, 'routes', 'uploads');
 await conn();
 await ensureMasterUser();
+await promoteMasterUsers();
 startEligibilitySweep();
 
 app.use(cors(corsOptions));

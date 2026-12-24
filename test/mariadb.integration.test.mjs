@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import test from 'node:test';
 import mysql from 'mysql2/promise';
 import jwt from 'jsonwebtoken';
+import bcrypt from 'bcrypt';
 
 const enabled = Boolean(process.env.TEST_DB_HOST && process.env.TEST_DB_NAME);
 
@@ -241,5 +242,112 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     }
     if (remaining.has('resume_invites')) await db.execute('DELETE FROM resume_invites WHERE slug = ?', [slug]);
     await db.end();
+  }
+});
+
+test('promotes only configured, existing verified accounts without changing other account data', {
+  skip: !enabled,
+  timeout: 60000,
+}, async () => {
+  assert.match(process.env.TEST_DB_NAME, /_test$/, 'TEST_DB_NAME must identify a dedicated database ending in _test');
+  Object.assign(process.env, {
+    DB_HOST: process.env.TEST_DB_HOST,
+    DB_PORT: process.env.TEST_DB_PORT || '3306',
+    DB_USER: process.env.TEST_DB_USER || '',
+    DB_PASSWORD: process.env.TEST_DB_PASSWORD || '',
+    DB_NAME: process.env.TEST_DB_NAME,
+    DB_SSL: process.env.TEST_DB_SSL === 'true' ? 'true' : 'false',
+    DB_SSL_REJECT_UNAUTHORIZED: 'false',
+  });
+  const { default: conn, sequelize } = await import('../config/db.mjs');
+  const { default: Registration } = await import('../models/registration.mjs');
+  const { default: promoteMasterUsers } = await import('../utils/promoteMasterUsers.mjs');
+  const prefix = randomBytes(8).toString('hex');
+  const addresses = ['first', 'second', 'unverified', 'other', 'master', 'missing']
+      .map((name) => `${prefix}-${name}@example.invalid`);
+  const ids = [];
+  let server;
+  try {
+    await conn();
+    const password = 'integration-test-password';
+    const passwordHash = await bcrypt.hash(password, 4);
+    for (const [index, email] of addresses.slice(0, 5).entries()) {
+      const member = await Registration.create({
+        name: `Test ${index}`,
+        email,
+        emailVerified: index !== 2,
+        password: passwordHash,
+        role: index === 4 ? 'master' : 'member',
+      });
+      ids.push(member._id);
+    }
+
+    const configured = ` ${addresses[0].toUpperCase()}, ${addresses[1]}, ${addresses[2]}, ${addresses[5]}, ${addresses[0]} `;
+    const port = await new Promise((resolve, reject) => {
+      const listener = net.createServer();
+      listener.once('error', reject);
+      listener.listen(0, '127.0.0.1', () => {
+        const value = listener.address().port;
+        listener.close(() => resolve(value));
+      });
+    });
+    const env = {
+      ...process.env,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      PORT: String(port),
+      JWT_SECRET: 'master-promotion-test-secret',
+      MASTER_PROMOTION_EMAILS: configured,
+    };
+    delete env.MASTER_EMAIL;
+    delete env.MASTER_PASSWORD;
+    server = spawn(process.execPath, ['app.cjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    server.stdout.on('data', (chunk) => { output += chunk; });
+    server.stderr.on('data', (chunk) => { output += chunk; });
+    const base = `http://127.0.0.1:${port}`;
+    let ready = false;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      if (server.exitCode !== null || server.signalCode !== null) {
+        throw new Error(`Server exited during startup: ${output}`);
+      }
+      try {
+        ready = (await fetch(`${base}/api/auth/providers`)).ok;
+        if (ready) break;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    assert.ok(ready, `Server did not start: ${output}`);
+    assert.match(output, /2 configured account\(s\) were missing or unverified/);
+    for (const email of addresses.slice(0, 2)) {
+      const response = await fetch(`${base}/api/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      assert.equal(response.status, 200);
+      const { token } = await response.json();
+      assert.equal(jwt.verify(token, env.JWT_SECRET).role, 'master');
+    }
+    await promoteMasterUsers(configured);
+
+    const members = await Registration.findAll({ where: { _id: ids }, order: [['email', 'ASC']] });
+    const byEmail = new Map(members.map((member) => [member.email, member]));
+    assert.equal(members.length, 5);
+    for (const [index, email] of addresses.slice(0, 5).entries()) {
+      const member = byEmail.get(email);
+      assert.equal(member.role, [0, 1, 4].includes(index) ? 'master' : 'member');
+      assert.equal(member.password, passwordHash);
+    }
+    assert.equal(await Registration.count({ where: { email: addresses[5] } }), 0);
+  } finally {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exited = new Promise((resolve) => server.once('exit', resolve));
+      server.kill('SIGTERM');
+      await exited;
+    }
+    if (ids.length) await Registration.destroy({ where: { _id: ids } });
+    await sequelize.close();
   }
 });

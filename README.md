@@ -109,6 +109,17 @@ local environment, run:
 npm run create-master
 ```
 
+To promote existing verified accounts without changing their passwords, set
+`MASTER_PROMOTION_EMAILS` in the backend hosting environment to their full
+email addresses, separated by commas, and restart the backend. Addresses are
+matched against existing accounts; missing or unverified accounts are not
+created or promoted, and startup logs report the number that did not match.
+The users must sign out and back in to receive sessions with the updated role.
+Remove the setting after the promotion has succeeded so it cannot promote
+accounts on a later restart. Removing it does not revoke existing master roles;
+revocation requires updating the accounts separately. This setting does not
+change the existing `MASTER_EMAIL` and `MASTER_PASSWORD` behavior.
+
 ### Deployment
 
 Configure the hosting service to use the repository root (the directory
@@ -170,6 +181,7 @@ GITHUB_CLIENT_SECRET=<github_client_secret>
 GITHUB_CALLBACK_URL=https://smbe.tigerhost.domains/api/auth/github/callback
 MASTER_EMAIL=<master_account_email>
 MASTER_PASSWORD=<master_account_password>
+MASTER_PROMOTION_EMAILS=<verified_existing_email_1>,<verified_existing_email_2>
 ```
 Replace placeholders with your actual configuration details. `DB_PORT` defaults
 to 3306. TLS is enabled by default with certificate verification disabled, as
