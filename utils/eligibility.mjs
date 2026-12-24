@@ -3,6 +3,7 @@ import AboutMe from '../models/about.mjs';
 import Note from '../models/note.mjs';
 import Feedback from '../models/feedback.mjs';
 import ResumeInvite from '../models/resumeInvite.mjs';
+import ResumeInviteBinding from '../models/resumeInviteBinding.mjs';
 import AgeBlock, { hashIdentifier } from '../models/ageBlock.mjs';
 import { MINIMUM_AGE } from '../config/policy.mjs';
 import { calculateAge } from './age.mjs';
@@ -76,9 +77,15 @@ export const startEligibilitySweep = () => {
   run();
   // Birthdays do not make anyone younger, but this also catches records changed by hand.
   setInterval(run, 24 * 60 * 60 * 1000).unref();
-  const expireInvites = () => ResumeInvite.destroy({
-    where: { expiresAt: { [Op.lte]: new Date() } },
-  }).catch((error) => logger.error(`Invite expiration failed: ${error.message}`));
+  const expireInvites = async () => {
+    try {
+      const where = { expiresAt: { [Op.lte]: new Date() } };
+      await ResumeInviteBinding.destroy({ where });
+      await ResumeInvite.destroy({ where });
+    } catch (error) {
+      logger.error(`Invite expiration failed: ${error.message}`);
+    }
+  };
   expireInvites();
   setInterval(expireInvites, 60 * 1000).unref();
 };

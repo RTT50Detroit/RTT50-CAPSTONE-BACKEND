@@ -4,6 +4,7 @@ import net from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
 import test from 'node:test';
 import mysql from 'mysql2/promise';
+import jwt from 'jsonwebtoken';
 
 const enabled = Boolean(process.env.TEST_DB_HOST && process.env.TEST_DB_NAME);
 
@@ -19,7 +20,7 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     ...(process.env.TEST_DB_SSL === 'true' ? { ssl: { rejectUnauthorized: false } } : {}),
   };
   const db = await mysql.createConnection(config);
-  const tables = ['registrations', 'about_me', 'notes', 'feedback', 'resume_invites', 'age_blocks'];
+  const tables = ['registrations', 'about_me', 'notes', 'feedback', 'resume_invites', 'resume_invite_bindings', 'age_blocks'];
   try {
     const [existingTables] = await db.execute(
         'SELECT table_name FROM information_schema.tables WHERE table_schema = ?',
@@ -118,20 +119,52 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
         'UPDATE registrations SET dateOfBirth = ?, gender = ?, oauthAccounts = ? WHERE _id = ?',
         ['1990-01-01 00:00:00', 'male', JSON.stringify([{ provider: 'google', subject: 'test', reportedName: 'Master User' }]), masterId],
     );
-    const inviteResponse = await fetch(`${base}/api/integrations/relationship-resume/invites`, {
+    const createInvite = () => fetch(`${base}/api/integrations/relationship-resume/invites`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Integration-Secret': 'integration-test-integration-secret' },
-      body: JSON.stringify({ slug, name: 'Master User', sex: 'male', dateOfBirth: '1990-01-01' }),
+      body: JSON.stringify({ slug, name: 'Master User', sex: 'intersex', dateOfBirth: '1990-01-01',
+        memberId: masterId, provider: 'google', subject: 'test' }),
     });
+    const inviteResponse = await createInvite();
     assert.equal(inviteResponse.status, 201);
     const { invite } = await inviteResponse.json();
-    const claim = () => fetch(`${base}/api/integrations/relationship-resume/claim`, {
+    const socialToken = jwt.sign({ id: masterId, socialAccount: { provider: 'google', subject: 'test' } }, 'integration-test-secret');
+    const wrongToken = jwt.sign({ id: masterId, socialAccount: { provider: 'google', subject: 'wrong' } }, 'integration-test-secret');
+    const requestInvite = (path, sessionToken, data) => fetch(`${base}/api/integrations/relationship-resume/${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ invite }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify(data),
+    });
+    assert.equal((await requestInvite('preview', wrongToken, { invite })).status, 403);
+    assert.equal((await requestInvite('claim', socialToken, { invite })).status, 400);
+    assert.equal((await requestInvite('preview', socialToken, { invite })).status, 200);
+    const claim = () => requestInvite('claim', socialToken, {
+      invite, confirmsIdentity: true, confirmsAdult: true, acceptsPolicies: true,
     });
     const claims = await Promise.all([claim(), claim()]);
-    assert.deepEqual(claims.map((response) => response.status).sort(), [200, 400]);
+    assert.deepEqual(claims.map((response) => response.status).sort(), [200, 403]);
+    const [linked] = await db.execute('SELECT gender, ageVerified, resumeSlug, policyVersion, policiesAcceptedAt, links FROM registrations WHERE _id = ?', [masterId]);
+    assert.equal(linked[0].gender, 'intersex');
+    assert.equal(linked[0].ageVerified, 1);
+    assert.equal(linked[0].resumeSlug, slug);
+    assert.ok(linked[0].policyVersion);
+    assert.ok(linked[0].policiesAcceptedAt);
+    assert.match(linked[0].links, new RegExp(`https://relationshipresume\\.tigerhost\\.domains/r/${slug}`));
+    const nextInviteResponse = await createInvite();
+    assert.equal(nextInviteResponse.status, 201);
+    const nextInvite = (await nextInviteResponse.json()).invite;
+    const invalidation = await fetch(`${base}/api/integrations/relationship-resume/invalidate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Integration-Secret': 'integration-test-integration-secret' },
+      body: JSON.stringify({ memberId: masterId }),
+    });
+    assert.equal(invalidation.status, 204);
+    assert.equal((await requestInvite('preview', socialToken, { invite: nextInvite })).status, 403);
+    const [invalidated] = await db.execute('SELECT ageVerified, resumeSlug, gender, policyVersion FROM registrations WHERE _id = ?', [masterId]);
+    assert.equal(invalidated[0].ageVerified, 0);
+    assert.equal(invalidated[0].resumeSlug, null);
+    assert.equal(invalidated[0].gender, null);
+    assert.equal(invalidated[0].policyVersion, null);
     const member = await request('/api/members', 'POST', {
       name: 'Test Member', age: 30, gender: 'male', email: memberEmail, password: 'integration-test-password',
     }, token);
@@ -173,6 +206,7 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     if (masterId) {
       if (remaining.has('notes')) await db.execute('DELETE FROM notes WHERE user = ?', [masterId]);
       if (remaining.has('feedback')) await db.execute('DELETE FROM feedback WHERE author = ?', [masterId]);
+      if (remaining.has('resume_invite_bindings')) await db.execute('DELETE FROM resume_invite_bindings WHERE memberId = ?', [masterId]);
       await db.execute('DELETE FROM registrations WHERE _id = ?', [masterId]);
     }
     if (remaining.has('registrations')) {

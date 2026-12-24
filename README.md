@@ -158,7 +158,10 @@ DB_SSL_REJECT_UNAUTHORIZED=false
 JWT_SECRET=<secret_for_tokens>
 ALLOWED_ORIGINS=<comma_separated_allowed_origins>
 FRONTEND_URL=https://socialmatch.tigerhost.domains
+RESUME_FRONTEND_URL=https://relationshipresume.tigerhost.domains
 BACKEND_URL=https://smbe.tigerhost.domains
+RESUME_OAUTH_HANDOFF_SECRET=<shared_random_secret>
+RESUME_INTEGRATION_SECRET=<separate_shared_random_secret>
 GOOGLE_CLIENT_ID=<google_client_id>
 GOOGLE_CLIENT_SECRET=<google_client_secret>
 GOOGLE_CALLBACK_URL=https://smbe.tigerhost.domains/api/auth/google/callback
@@ -206,10 +209,24 @@ the callback URLs exactly as listed above. Set `NODE_ENV=production` and
 `FRONTEND_URL` to the actual Social Match frontend origin in the backend hosting
 settings; OAuth redirects and resume invite links use this value. The production
 default is `https://socialmatch.tigerhost.domains`; local development defaults to
-`http://localhost:5173`. Rebuild and deploy the frontend with
-`VITE_APP_BASE_URL=https://smbe.tigerhost.domains`. Keep all client secrets and
-`JWT_SECRET` in the hosting provider's secret environment settings; never put
+`http://localhost:5173`. `RESUME_FRONTEND_URL` defaults to
+`https://relationshipresume.tigerhost.domains` in production and
+`http://localhost:3000` in development. Configure the same high-entropy
+`RESUME_OAUTH_HANDOFF_SECRET` in this backend and the Relationship Resume
+server. Resume sign-in is disabled until that secret is configured. The
+one-time OAuth handoff code is short-lived and exchanged server-to-server; the
+secret must never be exposed to browser code. Both frontend origins are allowed
+by CORS. Rebuild and deploy the Social Match frontend with
+`VITE_APP_BASE_URL=https://smbe.tigerhost.domains`. Keep all client secrets,
+`JWT_SECRET`, and the handoff secret in hosting environment settings; never put
 them in frontend variables or commit them to the repository.
+
+Configure the same separate `RESUME_INTEGRATION_SECRET` in the backend and Resume server.
+The apps use separate GoDaddy databases. New Resume invites are bound to the member and exact
+Google/GitHub account; Social Match requires confirmation of the self-attested identity and its
+policies before linking. Correcting Resume identity invalidates the link and outstanding invites.
+Existing unbound invites cannot be claimed and must be resent. Deploy the backend before the
+updated frontends and verify the complete flow against the live databases.
 
 ---
 
@@ -225,6 +242,7 @@ Below are the available routes implemented in the backend:
 | `/api/login` | `POST` | No | Verify email/password and return a JWT token for authenticated routes. |
 | `/api/auth/:provider` | `GET` | No | Start a secure OAuth authorization-code flow for a configured provider. |
 | `/api/auth/:provider/callback` | `GET` | No | Validate the OAuth callback and issue an HttpOnly application session cookie. |
+| `/api/auth/handoff/exchange` | `POST` | Shared secret | Redeem a one-time Relationship Resume OAuth code server-to-server. |
 | `/api/auth/session/current` | `GET` | No | Return the current cookie session identity. |
 | `/api/auth/session/logout` | `POST` | No | Clear the application session cookie. |
 | `/api/login/logout` | `POST` | Yes | Mark the authenticated member offline. |
