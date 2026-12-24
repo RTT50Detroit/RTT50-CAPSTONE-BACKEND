@@ -4,15 +4,17 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 import Registration from '../models/registration.mjs';
 import AgeBlock, { hashIdentifier } from '../models/ageBlock.mjs';
+import OAuthHandoff from '../models/oauthHandoff.mjs';
 import { createSessionPayload } from '../utils/session.mjs';
 import { Op, fn, col, where } from 'sequelize';
-import { frontendUrl } from '../config/frontend.mjs';
+import { frontendUrl, resumeFrontendUrl } from '../config/frontend.mjs';
 
 const router = express.Router();
 const isProduction = process.env.NODE_ENV === 'production';
 const cookieName = 'sm_session';
 const stateCookie = 'sm_oauth_state';
 const stateMaxAge = 10 * 60 * 1000;
+const resumeClient = 'relationshipresume';
 
 const providers = {
   google: {
@@ -102,23 +104,43 @@ const setCookie = (res, name, value, maxAge) => {
 
 const clearCookie = (res, name) => setCookie(res, name, '', 0);
 
-const createSessionToken = (member) => jwt.sign(
-    createSessionPayload(member), process.env.JWT_SECRET, { expiresIn: '1h' });
+const createSessionToken = (member, socialAccount) => jwt.sign(
+    { ...createSessionPayload(member), socialAccount }, process.env.JWT_SECRET, { expiresIn: '1h' });
 
-const issueSession = (res, member) => {
-  setCookie(res, cookieName, createSessionToken(member), 60 * 60 * 1000);
+const issueSession = (res, member, socialAccount) => {
+  setCookie(res, cookieName, createSessionToken(member, socialAccount), 60 * 60 * 1000);
 };
 
 const enabledProvider = (provider) => Boolean(
     providers[provider]?.clientId() && providers[provider]?.clientSecret());
 
 const randomUrlSafe = () => crypto.randomBytes(32).toString('base64url');
-const signOAuthState = (state, verifier, provider) => crypto
+const signOAuthState = (state, verifier, provider, client) => crypto
     .createHmac('sha256', process.env.JWT_SECRET)
-    .update(`${state}.${verifier}.${provider}`)
+    .update(`${state}.${verifier}.${provider}.${client}`)
     .digest('base64url');
+const handoffTokenHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
+
+const isResumeHandoffConfigured = () => Boolean(process.env.RESUME_OAUTH_HANDOFF_SECRET);
+const clientFrontendUrl = (client) => client === resumeClient ? resumeFrontendUrl : frontendUrl;
+const validOAuthClient = (client) => client === 'socialmatch' || client === resumeClient;
+const hasValidHandoffSecret = (received) => {
+  const expected = process.env.RESUME_OAUTH_HANDOFF_SECRET;
+  if (!expected || typeof received !== 'string') return false;
+  const expectedBuffer = Buffer.from(expected);
+  const receivedBuffer = Buffer.from(received);
+  return expectedBuffer.length === receivedBuffer.length &&
+    crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
+};
 
 router.get('/providers', (req, res) => {
+  const client = req.query.client || 'socialmatch';
+  if (typeof client !== 'string' || !validOAuthClient(client)) {
+    return res.status(400).json({ message: 'Unknown sign-in client.' });
+  }
+  if (client === resumeClient && !isResumeHandoffConfigured()) {
+    return res.json({ providers: [] });
+  }
   res.json({
     providers: Object.keys(providers).filter(enabledProvider),
   });
@@ -126,7 +148,14 @@ router.get('/providers', (req, res) => {
 
 router.get('/:provider', (req, res) => {
   const { provider } = req.params;
+  const client = req.query.client || 'socialmatch';
   const config = providers[provider];
+  if (typeof client !== 'string' || !validOAuthClient(client)) {
+    return res.status(400).json({ message: 'Unknown sign-in client.' });
+  }
+  if (client === resumeClient && !isResumeHandoffConfigured()) {
+    return res.status(503).json({ message: 'Resume sign-in is not configured.' });
+  }
   if (!config || !enabledProvider(provider)) {
     return res.status(404).json({ message: 'This sign-in provider is not configured.' });
   }
@@ -138,7 +167,8 @@ router.get('/:provider', (req, res) => {
     state,
     verifier,
     provider,
-    signature: signOAuthState(state, verifier, provider),
+    client,
+    signature: signOAuthState(state, verifier, provider, client),
   }), stateMaxAge);
 
   const params = new URLSearchParams({
@@ -157,20 +187,23 @@ router.get('/:provider/callback', async (req, res) => {
   const { provider } = req.params;
   const config = providers[provider];
   const saved = parseCookies(req.headers.cookie)[stateCookie];
+  let client = 'socialmatch';
 
   try {
-    if (!config || !enabledProvider(provider) || !saved || req.query.error) {
+    if (!config || !enabledProvider(provider) || !saved) {
       throw new Error('OAuth authorization was not completed.');
     }
     const stateData = JSON.parse(saved);
+    client = validOAuthClient(stateData.client) ? stateData.client : 'socialmatch';
+    if (req.query.error) throw new Error('OAuth authorization was not completed.');
     const expectedSignature = signOAuthState(
-        stateData.state, stateData.verifier, stateData.provider);
+        stateData.state, stateData.verifier, stateData.provider, stateData.client);
     const validSignature = stateData.signature &&
       crypto.timingSafeEqual(
           Buffer.from(stateData.signature),
           Buffer.from(expectedSignature),
       );
-    if (!validSignature || stateData.provider !== provider ||
+    if (!validSignature || stateData.client !== client || stateData.provider !== provider ||
         stateData.state !== req.query.state || !req.query.code) {
       throw new Error('OAuth state validation failed.');
     }
@@ -205,9 +238,9 @@ router.get('/:provider/callback', async (req, res) => {
       } },
       attributes: ['_id'],
     });
-    if (blocked) {
+    if (blocked && client !== resumeClient) {
       clearCookie(res, stateCookie);
-      return res.redirect(`${frontendUrl}/login?oauthError=${encodeURIComponent(
+      return res.redirect(`${clientFrontendUrl(client)}/login?oauthError=${encodeURIComponent(
           'This account is not eligible to join. You must be 21 or older.')}`);
     }
 
@@ -249,15 +282,73 @@ router.get('/:provider/callback', async (req, res) => {
       isOnline: true,
       lastSeen: new Date(),
     });
-    issueSession(res, member);
+    if (client === resumeClient) {
+      const code = randomUrlSafe();
+      const now = new Date();
+      await OAuthHandoff.destroy({ where: { expiresAt: { [Op.lt]: now } } });
+      await OAuthHandoff.create({
+        tokenHash: handoffTokenHash(code),
+        memberId: member._id,
+        provider,
+        subject: String(profile.subject),
+        expiresAt: new Date(now.getTime() + 2 * 60 * 1000),
+      });
+      clearCookie(res, stateCookie);
+      return res.redirect(`${resumeFrontendUrl}/auth/callback#code=${encodeURIComponent(code)}`);
+    }
+    issueSession(res, member, { provider, subject: String(profile.subject) });
     clearCookie(res, stateCookie);
     return res.redirect(`${frontendUrl}/auth/callback`);
   } catch (error) {
     clearCookie(res, stateCookie);
     console.error(`OAuth ${provider} callback failed:`, error.message);
-    return res.redirect(`${frontendUrl}/login?oauthError=${encodeURIComponent(
+    return res.redirect(`${clientFrontendUrl(client)}/login?oauthError=${encodeURIComponent(
         'Social sign-in could not be completed.')}`);
   }
+});
+
+router.post('/handoff/exchange', async (req, res) => {
+  if (!isResumeHandoffConfigured()) {
+    return res.status(503).json({ message: 'Resume sign-in is not configured.' });
+  }
+  if (!hasValidHandoffSecret(req.get('x-resume-oauth-secret'))) {
+    return res.status(401).json({ message: 'Invalid handoff credentials.' });
+  }
+
+  const { code } = req.body || {};
+  if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{40,50}$/.test(code)) {
+    return res.status(400).json({ message: 'Invalid handoff code.' });
+  }
+
+  const now = new Date();
+  const tokenHash = handoffTokenHash(code);
+  const handoff = await OAuthHandoff.findOne({
+    where: { tokenHash, consumedAt: null, expiresAt: { [Op.gt]: now } },
+  });
+  if (!handoff) return res.status(401).json({ message: 'Handoff code is invalid or expired.' });
+
+  const [consumed] = await OAuthHandoff.update({ consumedAt: now }, {
+    where: { tokenHash, consumedAt: null, expiresAt: { [Op.gt]: now } },
+  });
+  if (consumed !== 1) {
+    return res.status(401).json({ message: 'Handoff code is invalid or expired.' });
+  }
+
+  const member = await Registration.findByPk(handoff.memberId, {
+    attributes: ['_id', 'name', 'email', 'role', 'oauthAccounts'],
+  });
+  if (!member) return res.status(401).json({ message: 'Handoff account is unavailable.' });
+
+  return res.json({
+    user: {
+      id: member._id,
+      name: member.oauthAccounts.find((account) => account.provider === handoff.provider && account.subject === handoff.subject)?.reportedName || null,
+      email: member.email,
+      provider: handoff.provider,
+      subject: handoff.subject,
+      roles: member.role === 'master' ? ['admin'] : [],
+    },
+  });
 });
 
 router.get('/session/current', async (req, res) => {
@@ -272,7 +363,7 @@ router.get('/session/current', async (req, res) => {
       clearCookie(res, cookieName);
       return res.status(401).json({ message: 'Session expired.' });
     }
-    return res.json({ user: { ...payload, ...createSessionPayload(member) } });
+    return res.json({ user: createSessionPayload(member) });
   } catch {
     clearCookie(res, cookieName);
     return res.status(401).json({ message: 'Session expired.' });

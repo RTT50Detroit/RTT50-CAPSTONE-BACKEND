@@ -68,10 +68,7 @@ router.patch('/', authenticate, requireVerifiedMember, async (req, res) => {
     }
   }
   if (gender !== undefined) {
-    if (typeof gender !== 'string' || !gender.trim()) {
-      return res.status(400).json({ message: 'Gender is required.' });
-    }
-    updates.gender = gender.trim();
+    return res.status(400).json({ message: 'Correct your information on Relationship Resume and send it again.' });
   }
   if (aboutMe !== undefined) {
     if (typeof aboutMe !== 'string') {

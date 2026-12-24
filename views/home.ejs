@@ -35,6 +35,8 @@
                     <option value="">All</option>
                     <option value="male" <%= filters && filters.gender === 'male' ? 'selected' : '' %>>Male</option>
                     <option value="female" <%= filters && filters.gender === 'female' ? 'selected' : '' %>>Female</option>
+                    <option value="intersex" <%= filters && filters.gender === 'intersex' ? 'selected' : '' %>>Intersex</option>
+                    <option value="other" <%= filters && filters.gender === 'other' ? 'selected' : '' %>>Other</option>
                 </select>
             </label>
             <label>
@@ -62,7 +64,7 @@
                         <h2><%= registrant.name || 'Unknown Name' %></h2>
                         <div class="profile-details">
                             <span><b>Age</b><%= registrant.age || 'N/A' %></span>
-                            <span><b>Gender</b><%= registrant.gender || 'N/A' %></span>
+                            <span><b>Sex</b><%= registrant.gender || 'N/A' %></span>
                         </div>
                         <p class="joined-date">Joined <%= registrant.createdAt ? new Date(registrant.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : 'recently' %></p>
                     </div>

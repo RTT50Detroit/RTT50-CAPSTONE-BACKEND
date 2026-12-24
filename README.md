@@ -32,7 +32,7 @@ This application is a backend for a social matching platform that helps users re
 - Member online presence tracking with login, logout, and heartbeat updates.
 - Protected member routes for authenticated access to personal data and actions.
 - Member profile management with create, read, update, and delete support.
-- Gender-based and age-based filtering for member browsing on the home dashboard.
+- Sex-based and age-based filtering for member browsing on the home dashboard.
 - Profile image support using uploaded files or default gender-based avatars.
 - Personal notes feature for authenticated users to create, read, update, and delete notes.
 - About Me profile section for storing and updating user bio information.
@@ -109,6 +109,17 @@ local environment, run:
 npm run create-master
 ```
 
+To promote existing verified accounts without changing their passwords, set
+`MASTER_PROMOTION_EMAILS` in the backend hosting environment to their full
+email addresses, separated by commas, and restart the backend. Addresses are
+matched against existing accounts; missing or unverified accounts are not
+created or promoted, and startup logs report the number that did not match.
+The users must sign out and back in to receive sessions with the updated role.
+Remove the setting after the promotion has succeeded so it cannot promote
+accounts on a later restart. Removing it does not revoke existing master roles;
+revocation requires updating the accounts separately. This setting does not
+change the existing `MASTER_EMAIL` and `MASTER_PASSWORD` behavior.
+
 ### Deployment
 
 Configure the hosting service to use the repository root (the directory
@@ -158,7 +169,10 @@ DB_SSL_REJECT_UNAUTHORIZED=false
 JWT_SECRET=<secret_for_tokens>
 ALLOWED_ORIGINS=<comma_separated_allowed_origins>
 FRONTEND_URL=https://socialmatch.tigerhost.domains
+RESUME_FRONTEND_URL=https://relationshipresume.tigerhost.domains
 BACKEND_URL=https://smbe.tigerhost.domains
+RESUME_OAUTH_HANDOFF_SECRET=<shared_random_secret>
+RESUME_INTEGRATION_SECRET=<separate_shared_random_secret>
 GOOGLE_CLIENT_ID=<google_client_id>
 GOOGLE_CLIENT_SECRET=<google_client_secret>
 GOOGLE_CALLBACK_URL=https://smbe.tigerhost.domains/api/auth/google/callback
@@ -167,6 +181,7 @@ GITHUB_CLIENT_SECRET=<github_client_secret>
 GITHUB_CALLBACK_URL=https://smbe.tigerhost.domains/api/auth/github/callback
 MASTER_EMAIL=<master_account_email>
 MASTER_PASSWORD=<master_account_password>
+MASTER_PROMOTION_EMAILS=<verified_existing_email_1>,<verified_existing_email_2>
 ```
 Replace placeholders with your actual configuration details. `DB_PORT` defaults
 to 3306. TLS is enabled by default with certificate verification disabled, as
@@ -206,10 +221,24 @@ the callback URLs exactly as listed above. Set `NODE_ENV=production` and
 `FRONTEND_URL` to the actual Social Match frontend origin in the backend hosting
 settings; OAuth redirects and resume invite links use this value. The production
 default is `https://socialmatch.tigerhost.domains`; local development defaults to
-`http://localhost:5173`. Rebuild and deploy the frontend with
-`VITE_APP_BASE_URL=https://smbe.tigerhost.domains`. Keep all client secrets and
-`JWT_SECRET` in the hosting provider's secret environment settings; never put
+`http://localhost:5173`. `RESUME_FRONTEND_URL` defaults to
+`https://relationshipresume.tigerhost.domains` in production and
+`http://localhost:3000` in development. Configure the same high-entropy
+`RESUME_OAUTH_HANDOFF_SECRET` in this backend and the Relationship Resume
+server. Resume sign-in is disabled until that secret is configured. The
+one-time OAuth handoff code is short-lived and exchanged server-to-server; the
+secret must never be exposed to browser code. Both frontend origins are allowed
+by CORS. Rebuild and deploy the Social Match frontend with
+`VITE_APP_BASE_URL=https://smbe.tigerhost.domains`. Keep all client secrets,
+`JWT_SECRET`, and the handoff secret in hosting environment settings; never put
 them in frontend variables or commit them to the repository.
+
+Configure the same separate `RESUME_INTEGRATION_SECRET` in the backend and Resume server.
+The apps use separate GoDaddy databases. New Resume invites are bound to the member and exact
+Google/GitHub account; Social Match requires confirmation of the self-attested identity and its
+policies before linking. Correcting Resume identity invalidates the link and outstanding invites.
+Existing unbound invites cannot be claimed and must be resent. Deploy the backend before the
+updated frontends and verify the complete flow against the live databases.
 
 ---
 
@@ -225,6 +254,7 @@ Below are the available routes implemented in the backend:
 | `/api/login` | `POST` | No | Verify email/password and return a JWT token for authenticated routes. |
 | `/api/auth/:provider` | `GET` | No | Start a secure OAuth authorization-code flow for a configured provider. |
 | `/api/auth/:provider/callback` | `GET` | No | Validate the OAuth callback and issue an HttpOnly application session cookie. |
+| `/api/auth/handoff/exchange` | `POST` | Shared secret | Redeem a one-time Relationship Resume OAuth code server-to-server. |
 | `/api/auth/session/current` | `GET` | No | Return the current cookie session identity. |
 | `/api/auth/session/logout` | `POST` | No | Clear the application session cookie. |
 | `/api/login/logout` | `POST` | Yes | Mark the authenticated member offline. |
@@ -232,11 +262,14 @@ Below are the available routes implemented in the backend:
 | `/api/members` | `GET` | No | Fetch all members or filter by query parameters such as name, age, and gender. |
 | `/api/members/:id` | `GET` | No | Retrieve a single member by ID. |
 | `/api/members/presence` | `POST` | Yes | Refresh the authenticated member's online presence. |
+| `/api/members/reactions` | `GET` | Verified member | Return the member's private Date, Friend, and Pass decks. |
+| `/api/members/reactions/:id` | `PUT` | Verified member | Save or change a reaction to a visible member (`date`, `friend`, or `pass`). |
+| `/api/members/reactions/:id` | `DELETE` | Verified member | Remove the member's reaction to a profile. |
 | `/api/members` | `POST` | Master | Create a member record with required profile fields. |
 | `/api/members/:id` | `PUT` | Master | Update a specific member record by ID. |
 | `/api/members/:id/password` | `PUT` | Master | Reset a member password. |
 | `/api/members/:id` | `DELETE` | No | Delete a member record by ID. |
-| `/api/members/filter` | `GET` | No | Return members matching name, gender, or age-range filters. |
+| `/api/members/filter` | `GET` | No | Return members matching name, sex (`gender` parameter), or age-range filters. |
 | `/api/members/notes` | `GET` | Yes | Return all notes for the authenticated user, newest first. |
 | `/api/members/notes` | `POST` | Yes | Create a new note associated with the authenticated user. |
 | `/api/members/notes/:id` | `PUT` | Yes | Update a specific note owned by the current user. |
@@ -245,6 +278,13 @@ Below are the available routes implemented in the backend:
 | `/api/members/profile-image/:id` | `GET` | No | Return the profile image URL for a member. |
 | `/api/members/profile-image/:id` | `POST` | No | Upload and save a new profile image for a member. |
 | `/` | `GET` | No | Home page showing filtered registrants and member cards. |
+
+The backend creates the `member_reactions` table on startup. Reactions are
+private to their owner and are deleted when either associated account is deleted.
+Existing `like` and `dislike` reactions are displayed as Date and Pass. The API
+continues accepting those old values and returns legacy `likes` and `dislikes`
+arrays for older frontends; Friend reactions appear only in the new `friends` array.
+Deploy the backend update before the frontend update.
 
 ### Static and Home Routes
 

@@ -4,6 +4,9 @@ import net from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
 import test from 'node:test';
 import mysql from 'mysql2/promise';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcrypt';
+import { POLICY_VERSION } from '../config/policy.mjs';
 
 const enabled = Boolean(process.env.TEST_DB_HOST && process.env.TEST_DB_NAME);
 
@@ -19,7 +22,7 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     ...(process.env.TEST_DB_SSL === 'true' ? { ssl: { rejectUnauthorized: false } } : {}),
   };
   const db = await mysql.createConnection(config);
-  const tables = ['registrations', 'about_me', 'notes', 'feedback', 'resume_invites', 'age_blocks'];
+  const tables = ['registrations', 'about_me', 'notes', 'feedback', 'resume_invites', 'resume_invite_bindings', 'age_blocks', 'member_reactions'];
   try {
     const [existingTables] = await db.execute(
         'SELECT table_name FROM information_schema.tables WHERE table_schema = ?',
@@ -118,28 +121,152 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
         'UPDATE registrations SET dateOfBirth = ?, gender = ?, oauthAccounts = ? WHERE _id = ?',
         ['1990-01-01 00:00:00', 'male', JSON.stringify([{ provider: 'google', subject: 'test', reportedName: 'Master User' }]), masterId],
     );
-    const inviteResponse = await fetch(`${base}/api/integrations/relationship-resume/invites`, {
+    const createInvite = () => fetch(`${base}/api/integrations/relationship-resume/invites`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Integration-Secret': 'integration-test-integration-secret' },
-      body: JSON.stringify({ slug, name: 'Master User', sex: 'male', dateOfBirth: '1990-01-01' }),
+      body: JSON.stringify({ slug, name: 'Master User', sex: 'intersex', dateOfBirth: '1990-01-01',
+        memberId: masterId, provider: 'google', subject: 'test' }),
     });
+    const inviteResponse = await createInvite();
     assert.equal(inviteResponse.status, 201);
     const { invite } = await inviteResponse.json();
-    const claim = () => fetch(`${base}/api/integrations/relationship-resume/claim`, {
+    const socialToken = jwt.sign({ id: masterId, socialAccount: { provider: 'google', subject: 'test' } }, 'integration-test-secret');
+    const wrongToken = jwt.sign({ id: masterId, socialAccount: { provider: 'google', subject: 'wrong' } }, 'integration-test-secret');
+    const requestInvite = (path, sessionToken, data) => fetch(`${base}/api/integrations/relationship-resume/${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ invite }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify(data),
+    });
+    assert.equal((await requestInvite('preview', wrongToken, { invite })).status, 403);
+    assert.equal((await requestInvite('claim', socialToken, { invite })).status, 400);
+    assert.equal((await requestInvite('preview', socialToken, { invite })).status, 200);
+    const claim = () => requestInvite('claim', socialToken, {
+      invite, confirmsIdentity: true, confirmsAdult: true, acceptsPolicies: true,
     });
     const claims = await Promise.all([claim(), claim()]);
-    assert.deepEqual(claims.map((response) => response.status).sort(), [200, 400]);
+    assert.deepEqual(claims.map((response) => response.status).sort(), [200, 403]);
+    const [linked] = await db.execute('SELECT gender, ageVerified, resumeSlug, policyVersion, policiesAcceptedAt, links FROM registrations WHERE _id = ?', [masterId]);
+    assert.equal(linked[0].gender, 'intersex');
+    assert.equal(linked[0].ageVerified, 1);
+    assert.equal(linked[0].resumeSlug, slug);
+    assert.ok(linked[0].policyVersion);
+    assert.ok(linked[0].policiesAcceptedAt);
+    assert.match(linked[0].links, new RegExp(`https://relationshipresume\\.tigerhost\\.domains/r/${slug}`));
+    const nextInviteResponse = await createInvite();
+    assert.equal(nextInviteResponse.status, 201);
+    const nextInvite = (await nextInviteResponse.json()).invite;
+    const invalidation = await fetch(`${base}/api/integrations/relationship-resume/invalidate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Integration-Secret': 'integration-test-integration-secret' },
+      body: JSON.stringify({ memberId: masterId }),
+    });
+    assert.equal(invalidation.status, 204);
+    assert.equal((await requestInvite('preview', socialToken, { invite: nextInvite })).status, 403);
+    const [invalidated] = await db.execute('SELECT ageVerified, resumeSlug, gender, policyVersion FROM registrations WHERE _id = ?', [masterId]);
+    assert.equal(invalidated[0].ageVerified, 0);
+    assert.equal(invalidated[0].resumeSlug, null);
+    assert.equal(invalidated[0].gender, null);
+    assert.equal(invalidated[0].policyVersion, null);
     const member = await request('/api/members', 'POST', {
       name: 'Test Member', age: 30, gender: 'male', email: memberEmail, password: 'integration-test-password',
     }, token);
+    const memberId = member.member._id;
+    await db.execute(
+        'UPDATE registrations SET ageVerified = ?, policyVersion = ?, resumeSlug = ? WHERE _id = ?',
+        [true, POLICY_VERSION, `${slug}-member`, memberId],
+    );
+    const memberToken = jwt.sign({ id: memberId, role: 'member' }, 'integration-test-secret');
+    const reactionRequest = (method, targetId, reaction, authToken = token) => fetch(
+        `${base}/api/members/reactions${targetId ? `/${targetId}` : ''}`,
+        {
+          method,
+          headers: {
+            ...(reaction === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          ...(reaction === undefined ? {} : { body: JSON.stringify({ reaction }) }),
+        },
+    );
+    const emptyDecks = { dates: [], friends: [], passes: [], likes: [], dislikes: [] };
+    assert.equal((await reactionRequest('GET', null, undefined, '')).status, 401);
+    assert.deepEqual(await (await reactionRequest('GET')).json(), emptyDecks);
+    assert.equal((await reactionRequest('PUT', masterId, 'date')).status, 400);
+    assert.equal((await reactionRequest('PUT', memberId, 'invalid')).status, 400);
+    assert.equal((await reactionRequest('PUT', 'not-an-id', 'date')).status, 400);
+    assert.equal((await reactionRequest('PUT', '000000000000000000000000', 'date')).status, 404);
+    assert.equal((await reactionRequest('PUT', memberId, 'date')).status, 200);
+    await db.execute('UPDATE member_reactions SET reaction = ? WHERE ownerId = ? AND targetId = ?', ['like', masterId, memberId]);
+    let decks = await (await reactionRequest('GET')).json();
+    assert.equal(decks.dates.length, 1);
+    assert.equal(decks.dates[0]._id, memberId);
+    assert.equal(decks.dates[0].reaction, 'date');
+    assert.equal(decks.likes[0].reaction, 'like');
+    assert.ok(!('email' in decks.dates[0]));
+    assert.ok(!('password' in decks.dates[0]));
+    assert.deepEqual(await (await reactionRequest('GET', null, undefined, memberToken)).json(), emptyDecks);
+    assert.equal((await reactionRequest('PUT', masterId, 'pass', memberToken)).status, 404);
+    await db.execute('UPDATE registrations SET ageVerified = ? WHERE _id = ?', [true, masterId]);
+    assert.equal((await reactionRequest('PUT', masterId, 'pass', memberToken)).status, 200);
+    await db.execute('UPDATE member_reactions SET reaction = ? WHERE ownerId = ? AND targetId = ?', ['dislike', memberId, masterId]);
+    decks = await (await reactionRequest('GET', null, undefined, memberToken)).json();
+    assert.equal(decks.passes[0]._id, masterId);
+    assert.equal(decks.passes[0].reaction, 'pass');
+    assert.equal(decks.dislikes[0]._id, masterId);
+    assert.equal(decks.dislikes[0].reaction, 'dislike');
+    assert.equal((await reactionRequest('DELETE', memberId, undefined, memberToken)).status, 200);
+    assert.equal((await (await reactionRequest('GET')).json()).dates[0]._id, memberId);
+    await db.execute('UPDATE registrations SET ageVerified = ? WHERE _id = ?', [false, memberId]);
+    assert.equal((await reactionRequest('GET', null, undefined, memberToken)).status, 403);
+    assert.equal((await reactionRequest('PUT', masterId, 'date', memberToken)).status, 403);
+    await db.execute('UPDATE registrations SET ageVerified = ? WHERE _id = ?', [true, memberId]);
+    assert.equal((await reactionRequest('PUT', memberId, 'friend')).status, 200);
+    decks = await (await reactionRequest('GET')).json();
+    assert.equal(decks.dates.length, 0);
+    assert.equal(decks.friends[0]._id, memberId);
+    assert.equal(decks.friends[0].reaction, 'friend');
+    assert.equal(decks.likes.length, 0);
+    assert.equal(decks.dislikes.length, 0);
+    assert.equal((await reactionRequest('PUT', memberId, 'pass')).status, 200);
+    decks = await (await reactionRequest('GET')).json();
+    assert.equal(decks.friends.length, 0);
+    assert.equal(decks.passes[0]._id, memberId);
+    assert.equal(decks.dislikes[0].reaction, 'dislike');
+    assert.equal((await reactionRequest('DELETE', memberId)).status, 200);
+    assert.deepEqual(await (await reactionRequest('GET')).json(), emptyDecks);
+    assert.equal((await reactionRequest('PUT', memberId, 'like')).status, 200);
+    assert.equal((await (await reactionRequest('GET')).json()).dates[0].reaction, 'date');
+    assert.equal((await reactionRequest('PUT', memberId, 'dislike')).status, 200);
+    assert.equal((await (await reactionRequest('GET')).json()).passes[0].reaction, 'pass');
+    await db.execute('UPDATE registrations SET ageVerified = ? WHERE _id = ?', [false, masterId]);
+    assert.deepEqual(await (await reactionRequest('GET', null, undefined, memberToken)).json(), emptyDecks);
     const filtered = await request('/api/members/filter?name=MEMBER&gender=MALE', 'GET', undefined, token);
     assert.ok(filtered.some((item) => item._id === member.member._id));
+    await db.execute('UPDATE registrations SET gender = ?, age = ? WHERE _id = ?', ['female', 30, masterId]);
     const home = await fetch(`${base}/?gender=MALE&minAge=21`);
     assert.equal(home.status, 200);
-    assert.match(await home.text(), /Test Member/);
+    const malePage = await home.text();
+    assert.match(malePage, /Test Member/);
+    assert.doesNotMatch(malePage, /Master User/);
+    for (const endpoint of ['/api/members?gender=MALE', '/api/members/filter?gender=MALE']) {
+      const results = await request(endpoint, 'GET', undefined, token);
+      assert.ok(results.some((item) => item._id === member.member._id));
+      assert.ok(!results.some((item) => item._id === masterId));
+    }
+    for (const sex of ['other', 'intersex']) {
+      await db.execute('UPDATE registrations SET gender = ? WHERE _id = ?', [sex, masterId]);
+      const page = await fetch(`${base}/?gender=${sex.toUpperCase()}`);
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      assert.match(html, new RegExp(`<option value="${sex}"\\s+selected\\s*>`));
+      assert.match(html, /Master User/);
+      assert.doesNotMatch(html, /Test Member/);
+      const results = await request(`/api/members/filter?gender=${sex.toUpperCase()}`, 'GET', undefined, token);
+      assert.ok(results.some((item) => item._id === masterId));
+      assert.ok(!results.some((item) => item._id === member.member._id));
+      const allMembers = await request(`/api/members?gender=${sex.toUpperCase()}`, 'GET', undefined, token);
+      assert.ok(allMembers.some((item) => item._id === masterId));
+      assert.ok(!allMembers.some((item) => item._id === member.member._id));
+    }
     const memberLogin = await request('/api/login', 'POST', {
       email: memberEmail, password: 'integration-test-password',
     });
@@ -152,6 +279,10 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     assert.equal((await underage.json()).code, 'UNDERAGE');
     const [removed] = await db.execute('SELECT _id FROM registrations WHERE _id = ?', [member.member._id]);
     assert.equal(removed.length, 0);
+    const [remainingReactions] = await db.execute(
+        'SELECT ownerId FROM member_reactions WHERE ownerId = ? OR targetId = ?', [memberId, memberId],
+    );
+    assert.equal(remainingReactions.length, 0);
     const hash = createHash('sha256').update(`integration-test-secret:${memberEmail}`).digest('hex');
     const [blocked] = await db.execute('SELECT _id FROM age_blocks WHERE identifierHash = ?', [hash]);
     assert.equal(blocked.length, 1);
@@ -173,6 +304,7 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     if (masterId) {
       if (remaining.has('notes')) await db.execute('DELETE FROM notes WHERE user = ?', [masterId]);
       if (remaining.has('feedback')) await db.execute('DELETE FROM feedback WHERE author = ?', [masterId]);
+      if (remaining.has('resume_invite_bindings')) await db.execute('DELETE FROM resume_invite_bindings WHERE memberId = ?', [masterId]);
       await db.execute('DELETE FROM registrations WHERE _id = ?', [masterId]);
     }
     if (remaining.has('registrations')) {
@@ -184,5 +316,112 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     }
     if (remaining.has('resume_invites')) await db.execute('DELETE FROM resume_invites WHERE slug = ?', [slug]);
     await db.end();
+  }
+});
+
+test('promotes only configured, existing verified accounts without changing other account data', {
+  skip: !enabled,
+  timeout: 60000,
+}, async () => {
+  assert.match(process.env.TEST_DB_NAME, /_test$/, 'TEST_DB_NAME must identify a dedicated database ending in _test');
+  Object.assign(process.env, {
+    DB_HOST: process.env.TEST_DB_HOST,
+    DB_PORT: process.env.TEST_DB_PORT || '3306',
+    DB_USER: process.env.TEST_DB_USER || '',
+    DB_PASSWORD: process.env.TEST_DB_PASSWORD || '',
+    DB_NAME: process.env.TEST_DB_NAME,
+    DB_SSL: process.env.TEST_DB_SSL === 'true' ? 'true' : 'false',
+    DB_SSL_REJECT_UNAUTHORIZED: 'false',
+  });
+  const { default: conn, sequelize } = await import('../config/db.mjs');
+  const { default: Registration } = await import('../models/registration.mjs');
+  const { default: promoteMasterUsers } = await import('../utils/promoteMasterUsers.mjs');
+  const prefix = randomBytes(8).toString('hex');
+  const addresses = ['first', 'second', 'unverified', 'other', 'master', 'missing']
+      .map((name) => `${prefix}-${name}@example.invalid`);
+  const ids = [];
+  let server;
+  try {
+    await conn();
+    const password = 'integration-test-password';
+    const passwordHash = await bcrypt.hash(password, 4);
+    for (const [index, email] of addresses.slice(0, 5).entries()) {
+      const member = await Registration.create({
+        name: `Test ${index}`,
+        email,
+        emailVerified: index !== 2,
+        password: passwordHash,
+        role: index === 4 ? 'master' : 'member',
+      });
+      ids.push(member._id);
+    }
+
+    const configured = ` ${addresses[0].toUpperCase()}, ${addresses[1]}, ${addresses[2]}, ${addresses[5]}, ${addresses[0]} `;
+    const port = await new Promise((resolve, reject) => {
+      const listener = net.createServer();
+      listener.once('error', reject);
+      listener.listen(0, '127.0.0.1', () => {
+        const value = listener.address().port;
+        listener.close(() => resolve(value));
+      });
+    });
+    const env = {
+      ...process.env,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      PORT: String(port),
+      JWT_SECRET: 'master-promotion-test-secret',
+      MASTER_PROMOTION_EMAILS: configured,
+    };
+    delete env.MASTER_EMAIL;
+    delete env.MASTER_PASSWORD;
+    server = spawn(process.execPath, ['app.cjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    server.stdout.on('data', (chunk) => { output += chunk; });
+    server.stderr.on('data', (chunk) => { output += chunk; });
+    const base = `http://127.0.0.1:${port}`;
+    let ready = false;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      if (server.exitCode !== null || server.signalCode !== null) {
+        throw new Error(`Server exited during startup: ${output}`);
+      }
+      try {
+        ready = (await fetch(`${base}/api/auth/providers`)).ok;
+        if (ready) break;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    assert.ok(ready, `Server did not start: ${output}`);
+    assert.match(output, /2 configured account\(s\) were missing or unverified/);
+    for (const email of addresses.slice(0, 2)) {
+      const response = await fetch(`${base}/api/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      assert.equal(response.status, 200);
+      const { token } = await response.json();
+      assert.equal(jwt.verify(token, env.JWT_SECRET).role, 'master');
+    }
+    await promoteMasterUsers(configured);
+
+    const members = await Registration.findAll({ where: { _id: ids }, order: [['email', 'ASC']] });
+    const byEmail = new Map(members.map((member) => [member.email, member]));
+    assert.equal(members.length, 5);
+    for (const [index, email] of addresses.slice(0, 5).entries()) {
+      const member = byEmail.get(email);
+      assert.equal(member.role, [0, 1, 4].includes(index) ? 'master' : 'member');
+      assert.equal(member.password, passwordHash);
+    }
+    assert.equal(await Registration.count({ where: { email: addresses[5] } }), 0);
+  } finally {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exited = new Promise((resolve) => server.once('exit', resolve));
+      server.kill('SIGTERM');
+      await exited;
+    }
+    if (ids.length) await Registration.destroy({ where: { _id: ids } });
+    await sequelize.close();
   }
 });

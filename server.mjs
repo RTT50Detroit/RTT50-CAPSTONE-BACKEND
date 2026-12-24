@@ -13,9 +13,14 @@ import './models/ageBlock.mjs';
 import './models/feedback.mjs';
 import './models/note.mjs';
 import './models/resumeInvite.mjs';
+import './models/resumeInviteBinding.mjs';
+import './models/oauthHandoff.mjs';
+import './models/memberReaction.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
+import promoteMasterUsers from './utils/promoteMasterUsers.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
 import { caseInsensitiveRegexp } from './utils/caseInsensitiveRegexp.mjs';
+import { SEX_FILTERS } from './utils/sexFilter.mjs';
 import { corsOptions } from './config/frontend.mjs';
 
 const isProduction = process.env.APP_ENV === 'production' ||
@@ -35,6 +40,7 @@ const publicDirectory = path.join(backendDirectory, 'public');
 const legacyUploadDirectory = path.join(backendDirectory, 'routes', 'uploads');
 await conn();
 await ensureMasterUser();
+await promoteMasterUsers();
 startEligibilitySweep();
 
 app.use(cors(corsOptions));
@@ -62,6 +68,8 @@ const ResumeLinkRoutes = await import('./routes/resumeLinkRoutes.mjs').then(
     module => module.default);
 const ProfileImageRoutes = await import('./routes/profileImageRoutes.mjs').then(
     module => module.default);
+const MemberReactionRoutes = await import('./routes/memberReactionRoutes.mjs').then(
+    module => module.default);
 
 // Route Definitions
 app.use('/api/register', RegistrationRoutes);
@@ -74,6 +82,7 @@ app.use('/api/members/age-verification', AgeVerificationRoutes);
 app.use('/api/integrations/relationship-resume', ResumeLinkRoutes);
 app.use('/api/members/aboutme', AboutMeRoutes);
 app.use('/api/members/profile-image', ProfileImageRoutes);
+app.use('/api/members/reactions', MemberReactionRoutes);
 app.use('/api/members', MemberRoutes);
 
 // Set configuration settings - key/value pairs
@@ -97,11 +106,9 @@ app.get('/', async (req, res) => {
     const query = {};
     const conditions = [];
 
-    if (gender) {
-      const normalizedGender = String(gender).trim().toLowerCase();
-      if (['male', 'female'].includes(normalizedGender)) {
-        conditions.push(caseInsensitiveRegexp('gender', normalizedGender));
-      }
+    const normalizedGender = gender ? String(gender).trim().toLowerCase() : '';
+    if (SEX_FILTERS.includes(normalizedGender)) {
+      conditions.push(caseInsensitiveRegexp('gender', `^${normalizedGender}$`));
     }
 
     if (minAge !== undefined && minAge !== '') {
@@ -126,7 +133,7 @@ app.get('/', async (req, res) => {
     res.render('home', {
       registrants,
       filters: {
-        gender: gender || '',
+        gender: normalizedGender,
         minAge: minAge || '',
         maxAge: maxAge || '',
       }
