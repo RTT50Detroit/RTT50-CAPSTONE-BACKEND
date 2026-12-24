@@ -262,8 +262,8 @@ Below are the available routes implemented in the backend:
 | `/api/members` | `GET` | No | Fetch all members or filter by query parameters such as name, age, and gender. |
 | `/api/members/:id` | `GET` | No | Retrieve a single member by ID. |
 | `/api/members/presence` | `POST` | Yes | Refresh the authenticated member's online presence. |
-| `/api/members/reactions` | `GET` | Verified member | Return the member's private likes and dislikes. |
-| `/api/members/reactions/:id` | `PUT` | Verified member | Save or change a reaction to a visible member (`like` or `dislike`). |
+| `/api/members/reactions` | `GET` | Verified member | Return the member's private Date, Friend, and Pass decks. |
+| `/api/members/reactions/:id` | `PUT` | Verified member | Save or change a reaction to a visible member (`date`, `friend`, or `pass`). |
 | `/api/members/reactions/:id` | `DELETE` | Verified member | Remove the member's reaction to a profile. |
 | `/api/members` | `POST` | Master | Create a member record with required profile fields. |
 | `/api/members/:id` | `PUT` | Master | Update a specific member record by ID. |
@@ -281,6 +281,10 @@ Below are the available routes implemented in the backend:
 
 The backend creates the `member_reactions` table on startup. Reactions are
 private to their owner and are deleted when either associated account is deleted.
+Existing `like` and `dislike` reactions are displayed as Date and Pass. The API
+continues accepting those old values and returns legacy `likes` and `dislikes`
+arrays for older frontends; Friend reactions appear only in the new `friends` array.
+Deploy the backend update before the frontend update.
 
 ### Static and Home Routes
 

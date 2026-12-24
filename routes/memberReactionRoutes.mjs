@@ -9,6 +9,13 @@ import { withPresenceStatus } from '../utils/memberPresence.mjs';
 
 const router = express.Router();
 const profileFields = ['_id', 'name', 'age', 'gender', 'profileImage', 'photo', 'isOnline', 'lastSeen'];
+const reactionTypes = new Map([
+  ['date', 'date'],
+  ['friend', 'friend'],
+  ['pass', 'pass'],
+  ['like', 'date'],
+  ['dislike', 'pass'],
+]);
 
 router.use(authenticate, requireVerifiedMember);
 
@@ -31,27 +38,34 @@ router.get('/', async (req, res) => {
       attributes: profileFields,
     });
     const byId = new Map(members.map((member) => [member._id, member]));
-    const decks = { likes: [], dislikes: [] };
+    const decks = { dates: [], friends: [], passes: [], likes: [], dislikes: [] };
     for (const entry of reactions) {
       const member = byId.get(entry.targetId);
       if (member) {
-        decks[entry.reaction === 'like' ? 'likes' : 'dislikes'].push({
+        const reaction = reactionTypes.get(entry.reaction);
+        if (!reaction) throw new Error('Unrecognized saved member reaction.');
+        const profile = {
           ...withPresenceStatus(member.toJSON()),
-          reaction: entry.reaction,
-        });
+          reaction,
+        };
+        decks[reaction === 'date' ? 'dates' : reaction === 'friend' ? 'friends' : 'passes'].push(profile);
+        if (reaction !== 'friend') {
+          const legacyReaction = reaction === 'date' ? 'like' : 'dislike';
+          decks[legacyReaction === 'like' ? 'likes' : 'dislikes'].push({ ...profile, reaction: legacyReaction });
+        }
       }
     }
     return res.json(decks);
   } catch (error) {
     console.error('Failed to load reaction decks:', error);
-    return res.status(500).json({ message: 'Your likes and dislikes could not be loaded.' });
+    return res.status(500).json({ message: 'Your reaction decks could not be loaded.' });
   }
 });
 
 router.put('/:id', validate_route_param_id, async (req, res) => {
-  const { reaction } = req.body;
-  if (!['like', 'dislike'].includes(reaction)) {
-    return res.status(400).json({ message: 'Reaction must be like or dislike.' });
+  const reaction = reactionTypes.get(req.body?.reaction);
+  if (!reaction) {
+    return res.status(400).json({ message: 'Reaction must be date, friend, or pass.' });
   }
   if (req.params.id === String(req.user.id)) {
     return res.status(400).json({ message: 'You cannot react to your own profile.' });

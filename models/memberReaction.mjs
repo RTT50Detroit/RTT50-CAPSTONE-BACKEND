@@ -16,7 +16,7 @@ export default sequelize.define('MemberReaction', {
   reaction: {
     type: DataTypes.STRING(7),
     allowNull: false,
-    validate: { isIn: [['like', 'dislike']] },
+    validate: { isIn: [['date', 'friend', 'pass', 'like', 'dislike']] },
   },
   ...timestamps(),
 }, { tableName: 'member_reactions' });
