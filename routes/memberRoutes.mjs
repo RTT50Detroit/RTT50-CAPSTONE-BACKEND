@@ -12,6 +12,7 @@ import { withProtectedResumeLink } from '../utils/resumeLink.mjs';
 import upload from '../config/multer.mjs';
 import { Op } from 'sequelize';
 import { caseInsensitiveRegexp } from '../utils/caseInsensitiveRegexp.mjs';
+import { SEX_FILTERS } from '../utils/sexFilter.mjs';
 
 const router = express.Router();
 
@@ -55,7 +56,10 @@ router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
     if (name) textFilters.push(caseInsensitiveRegexp('name', String(name)));
 
     if (gender) {
-      textFilters.push(caseInsensitiveRegexp('gender', String(gender).trim()));
+      const requestedGender = String(gender).trim();
+      const normalizedGender = requestedGender.toLowerCase();
+      textFilters.push(caseInsensitiveRegexp('gender', SEX_FILTERS.includes(normalizedGender)
+        ? `^${normalizedGender}$` : requestedGender));
     }
     if (textFilters.length) filters[Op.and] = textFilters;
 
@@ -252,10 +256,10 @@ router.get('/filter', authenticate, requireVerifiedMember, async (req, res) => {
 
     if (gender) {
       const normalizedGender = String(gender).trim().toLowerCase();
-      if (!['male', 'female'].includes(normalizedGender)) {
-        return res.status(400).json({ error: 'Invalid gender filter. Allowed: male, female' });
+      if (!SEX_FILTERS.includes(normalizedGender)) {
+        return res.status(400).json({ error: `Invalid sex filter. Allowed: ${SEX_FILTERS.join(', ')}` });
       }
-      textFilters.push(caseInsensitiveRegexp('gender', normalizedGender));
+      textFilters.push(caseInsensitiveRegexp('gender', `^${normalizedGender}$`));
     }
     if (textFilters.length) filters[Op.and] = textFilters;
 

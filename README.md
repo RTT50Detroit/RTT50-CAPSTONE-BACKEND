@@ -32,7 +32,7 @@ This application is a backend for a social matching platform that helps users re
 - Member online presence tracking with login, logout, and heartbeat updates.
 - Protected member routes for authenticated access to personal data and actions.
 - Member profile management with create, read, update, and delete support.
-- Gender-based and age-based filtering for member browsing on the home dashboard.
+- Sex-based and age-based filtering for member browsing on the home dashboard.
 - Profile image support using uploaded files or default gender-based avatars.
 - Personal notes feature for authenticated users to create, read, update, and delete notes.
 - About Me profile section for storing and updating user bio information.
@@ -254,7 +254,7 @@ Below are the available routes implemented in the backend:
 | `/api/members/:id` | `PUT` | Master | Update a specific member record by ID. |
 | `/api/members/:id/password` | `PUT` | Master | Reset a member password. |
 | `/api/members/:id` | `DELETE` | No | Delete a member record by ID. |
-| `/api/members/filter` | `GET` | No | Return members matching name, gender, or age-range filters. |
+| `/api/members/filter` | `GET` | No | Return members matching name, sex (`gender` parameter), or age-range filters. |
 | `/api/members/notes` | `GET` | Yes | Return all notes for the authenticated user, newest first. |
 | `/api/members/notes` | `POST` | Yes | Create a new note associated with the authenticated user. |
 | `/api/members/notes/:id` | `PUT` | Yes | Update a specific note owned by the current user. |

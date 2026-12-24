@@ -170,9 +170,32 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     }, token);
     const filtered = await request('/api/members/filter?name=MEMBER&gender=MALE', 'GET', undefined, token);
     assert.ok(filtered.some((item) => item._id === member.member._id));
+    await db.execute('UPDATE registrations SET gender = ?, age = ? WHERE _id = ?', ['female', 30, masterId]);
     const home = await fetch(`${base}/?gender=MALE&minAge=21`);
     assert.equal(home.status, 200);
-    assert.match(await home.text(), /Test Member/);
+    const malePage = await home.text();
+    assert.match(malePage, /Test Member/);
+    assert.doesNotMatch(malePage, /Master User/);
+    for (const endpoint of ['/api/members?gender=MALE', '/api/members/filter?gender=MALE']) {
+      const results = await request(endpoint, 'GET', undefined, token);
+      assert.ok(results.some((item) => item._id === member.member._id));
+      assert.ok(!results.some((item) => item._id === masterId));
+    }
+    for (const sex of ['other', 'intersex']) {
+      await db.execute('UPDATE registrations SET gender = ? WHERE _id = ?', [sex, masterId]);
+      const page = await fetch(`${base}/?gender=${sex.toUpperCase()}`);
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      assert.match(html, new RegExp(`<option value="${sex}"\\s+selected\\s*>`));
+      assert.match(html, /Master User/);
+      assert.doesNotMatch(html, /Test Member/);
+      const results = await request(`/api/members/filter?gender=${sex.toUpperCase()}`, 'GET', undefined, token);
+      assert.ok(results.some((item) => item._id === masterId));
+      assert.ok(!results.some((item) => item._id === member.member._id));
+      const allMembers = await request(`/api/members?gender=${sex.toUpperCase()}`, 'GET', undefined, token);
+      assert.ok(allMembers.some((item) => item._id === masterId));
+      assert.ok(!allMembers.some((item) => item._id === member.member._id));
+    }
     const memberLogin = await request('/api/login', 'POST', {
       email: memberEmail, password: 'integration-test-password',
     });

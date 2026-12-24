@@ -18,6 +18,7 @@ import './models/oauthHandoff.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
 import { caseInsensitiveRegexp } from './utils/caseInsensitiveRegexp.mjs';
+import { SEX_FILTERS } from './utils/sexFilter.mjs';
 import { corsOptions } from './config/frontend.mjs';
 
 const isProduction = process.env.APP_ENV === 'production' ||
@@ -99,11 +100,9 @@ app.get('/', async (req, res) => {
     const query = {};
     const conditions = [];
 
-    if (gender) {
-      const normalizedGender = String(gender).trim().toLowerCase();
-      if (['male', 'female'].includes(normalizedGender)) {
-        conditions.push(caseInsensitiveRegexp('gender', normalizedGender));
-      }
+    const normalizedGender = gender ? String(gender).trim().toLowerCase() : '';
+    if (SEX_FILTERS.includes(normalizedGender)) {
+      conditions.push(caseInsensitiveRegexp('gender', `^${normalizedGender}$`));
     }
 
     if (minAge !== undefined && minAge !== '') {
@@ -128,7 +127,7 @@ app.get('/', async (req, res) => {
     res.render('home', {
       registrants,
       filters: {
-        gender: gender || '',
+        gender: normalizedGender,
         minAge: minAge || '',
         maxAge: maxAge || '',
       }
