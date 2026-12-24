@@ -262,6 +262,9 @@ Below are the available routes implemented in the backend:
 | `/api/members` | `GET` | No | Fetch all members or filter by query parameters such as name, age, and gender. |
 | `/api/members/:id` | `GET` | No | Retrieve a single member by ID. |
 | `/api/members/presence` | `POST` | Yes | Refresh the authenticated member's online presence. |
+| `/api/members/reactions` | `GET` | Verified member | Return the member's private likes and dislikes. |
+| `/api/members/reactions/:id` | `PUT` | Verified member | Save or change a reaction to a visible member (`like` or `dislike`). |
+| `/api/members/reactions/:id` | `DELETE` | Verified member | Remove the member's reaction to a profile. |
 | `/api/members` | `POST` | Master | Create a member record with required profile fields. |
 | `/api/members/:id` | `PUT` | Master | Update a specific member record by ID. |
 | `/api/members/:id/password` | `PUT` | Master | Reset a member password. |
@@ -275,6 +278,9 @@ Below are the available routes implemented in the backend:
 | `/api/members/profile-image/:id` | `GET` | No | Return the profile image URL for a member. |
 | `/api/members/profile-image/:id` | `POST` | No | Upload and save a new profile image for a member. |
 | `/` | `GET` | No | Home page showing filtered registrants and member cards. |
+
+The backend creates the `member_reactions` table on startup. Reactions are
+private to their owner and are deleted when either associated account is deleted.
 
 ### Static and Home Routes
 

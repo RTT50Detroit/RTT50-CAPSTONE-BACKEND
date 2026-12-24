@@ -6,6 +6,7 @@ import test from 'node:test';
 import mysql from 'mysql2/promise';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
+import { POLICY_VERSION } from '../config/policy.mjs';
 
 const enabled = Boolean(process.env.TEST_DB_HOST && process.env.TEST_DB_NAME);
 
@@ -21,7 +22,7 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     ...(process.env.TEST_DB_SSL === 'true' ? { ssl: { rejectUnauthorized: false } } : {}),
   };
   const db = await mysql.createConnection(config);
-  const tables = ['registrations', 'about_me', 'notes', 'feedback', 'resume_invites', 'resume_invite_bindings', 'age_blocks'];
+  const tables = ['registrations', 'about_me', 'notes', 'feedback', 'resume_invites', 'resume_invite_bindings', 'age_blocks', 'member_reactions'];
   try {
     const [existingTables] = await db.execute(
         'SELECT table_name FROM information_schema.tables WHERE table_schema = ?',
@@ -169,6 +170,61 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     const member = await request('/api/members', 'POST', {
       name: 'Test Member', age: 30, gender: 'male', email: memberEmail, password: 'integration-test-password',
     }, token);
+    const memberId = member.member._id;
+    await db.execute(
+        'UPDATE registrations SET ageVerified = ?, policyVersion = ?, resumeSlug = ? WHERE _id = ?',
+        [true, POLICY_VERSION, `${slug}-member`, memberId],
+    );
+    const memberToken = jwt.sign({ id: memberId, role: 'member' }, 'integration-test-secret');
+    const reactionRequest = (method, targetId, reaction, authToken = token) => fetch(
+        `${base}/api/members/reactions${targetId ? `/${targetId}` : ''}`,
+        {
+          method,
+          headers: {
+            ...(reaction === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          ...(reaction === undefined ? {} : { body: JSON.stringify({ reaction }) }),
+        },
+    );
+    assert.equal((await reactionRequest('GET', null, undefined, '')).status, 401);
+    assert.deepEqual(await (await reactionRequest('GET')).json(), { likes: [], dislikes: [] });
+    assert.equal((await reactionRequest('PUT', masterId, 'like')).status, 400);
+    assert.equal((await reactionRequest('PUT', memberId, 'invalid')).status, 400);
+    assert.equal((await reactionRequest('PUT', 'not-an-id', 'like')).status, 400);
+    assert.equal((await reactionRequest('PUT', '000000000000000000000000', 'like')).status, 404);
+    assert.equal((await reactionRequest('PUT', memberId, 'like')).status, 200);
+    let decks = await (await reactionRequest('GET')).json();
+    assert.equal(decks.likes.length, 1);
+    assert.equal(decks.likes[0]._id, memberId);
+    assert.equal(decks.likes[0].reaction, 'like');
+    assert.ok(!('email' in decks.likes[0]));
+    assert.ok(!('password' in decks.likes[0]));
+    assert.deepEqual(await (await reactionRequest('GET', null, undefined, memberToken)).json(), {
+      likes: [], dislikes: [],
+    });
+    assert.equal((await reactionRequest('PUT', masterId, 'dislike', memberToken)).status, 404);
+    await db.execute('UPDATE registrations SET ageVerified = ? WHERE _id = ?', [true, masterId]);
+    assert.equal((await reactionRequest('PUT', masterId, 'dislike', memberToken)).status, 200);
+    decks = await (await reactionRequest('GET', null, undefined, memberToken)).json();
+    assert.equal(decks.dislikes[0]._id, masterId);
+    assert.equal((await reactionRequest('DELETE', memberId, undefined, memberToken)).status, 200);
+    assert.equal((await (await reactionRequest('GET')).json()).likes[0]._id, memberId);
+    await db.execute('UPDATE registrations SET ageVerified = ? WHERE _id = ?', [false, memberId]);
+    assert.equal((await reactionRequest('GET', null, undefined, memberToken)).status, 403);
+    assert.equal((await reactionRequest('PUT', masterId, 'like', memberToken)).status, 403);
+    await db.execute('UPDATE registrations SET ageVerified = ? WHERE _id = ?', [true, memberId]);
+    assert.equal((await reactionRequest('PUT', memberId, 'dislike')).status, 200);
+    decks = await (await reactionRequest('GET')).json();
+    assert.equal(decks.likes.length, 0);
+    assert.equal(decks.dislikes[0]._id, memberId);
+    assert.equal((await reactionRequest('DELETE', memberId)).status, 200);
+    assert.deepEqual(await (await reactionRequest('GET')).json(), { likes: [], dislikes: [] });
+    assert.equal((await reactionRequest('PUT', memberId, 'like')).status, 200);
+    await db.execute('UPDATE registrations SET ageVerified = ? WHERE _id = ?', [false, masterId]);
+    assert.deepEqual(await (await reactionRequest('GET', null, undefined, memberToken)).json(), {
+      likes: [], dislikes: [],
+    });
     const filtered = await request('/api/members/filter?name=MEMBER&gender=MALE', 'GET', undefined, token);
     assert.ok(filtered.some((item) => item._id === member.member._id));
     await db.execute('UPDATE registrations SET gender = ?, age = ? WHERE _id = ?', ['female', 30, masterId]);
@@ -209,6 +265,10 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     assert.equal((await underage.json()).code, 'UNDERAGE');
     const [removed] = await db.execute('SELECT _id FROM registrations WHERE _id = ?', [member.member._id]);
     assert.equal(removed.length, 0);
+    const [remainingReactions] = await db.execute(
+        'SELECT ownerId FROM member_reactions WHERE ownerId = ? OR targetId = ?', [memberId, memberId],
+    );
+    assert.equal(remainingReactions.length, 0);
     const hash = createHash('sha256').update(`integration-test-secret:${memberEmail}`).digest('hex');
     const [blocked] = await db.execute('SELECT _id FROM age_blocks WHERE identifierHash = ?', [hash]);
     assert.equal(blocked.length, 1);
