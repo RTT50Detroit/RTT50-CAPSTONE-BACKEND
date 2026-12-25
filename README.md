@@ -126,8 +126,9 @@ the number created and existing accounts skipped. Remove the setting and restart
 afterward; otherwise missing demo profiles will be recreated on later restarts.
 Existing accounts are never updated or deleted by the seed. Demo profiles have
 no password or OAuth account and use the uploaded backend image files. They are
-marked age-verified only so they appear in the member directory; no actual
-identity verification or policy acceptance is recorded.
+marked age-verified for demonstration; no actual identity verification or policy
+acceptance is recorded. They do not appear in discovery because they lack a
+linked resume, policy acceptance, and completed reciprocal preferences.
 
 Do **not** upload a seed SQL file to a hosted database replacement importer:
 that operation can drop existing tables. The seed above runs through the app.
@@ -263,7 +264,7 @@ Below are the available routes implemented in the backend:
 
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
-| `/api/register` | `POST` | No | Register a new member and hash the password before saving it. |
+| `/api/register` | Any | No | Disabled legacy registration endpoint; use social sign-in. |
 | `/api/login` | `POST` | No | Verify email/password and return a JWT token for authenticated routes. |
 | `/api/auth/:provider` | `GET` | No | Start a secure OAuth authorization-code flow for a configured provider. |
 | `/api/auth/:provider/callback` | `GET` | No | Validate the OAuth callback and issue an HttpOnly application session cookie. |
@@ -272,36 +273,82 @@ Below are the available routes implemented in the backend:
 | `/api/auth/session/logout` | `POST` | No | Clear the application session cookie. |
 | `/api/login/logout` | `POST` | Yes | Mark the authenticated member offline. |
 | `/api/dashboard` | `GET` | Yes | Return dashboard data for the authenticated user. |
-| `/api/members` | `GET` | No | Fetch all members or filter by query parameters such as name, age, and gender. |
-| `/api/members/:id` | `GET` | No | Retrieve a single member by ID. |
+| `/api/members` | `GET` | Verified member | Fetch reciprocally compatible members, optionally filtered by name, age, or sex. |
+| `/api/members/:id` | `GET` | Verified member | Retrieve an accessible compatible profile, or the member's own profile. |
 | `/api/members/presence` | `POST` | Yes | Refresh the authenticated member's online presence. |
 | `/api/members/reactions` | `GET` | Verified member | Return the member's private Date, Friend, and Pass decks. |
 | `/api/members/reactions/:id` | `PUT` | Verified member | Save or change a reaction to a visible member (`date`, `friend`, or `pass`). |
 | `/api/members/reactions/:id` | `DELETE` | Verified member | Remove the member's reaction to a profile. |
+| `/api/members/discovery/profile` | `GET`, `PUT` | Verified member | Read or replace the member's discovery answers and preferences. |
+| `/api/members/messages` | `GET` | Verified member | List matched conversations, including ended matches with retained history. |
+| `/api/members/messages/:id` | `GET`, `POST` | Verified member | Read message history or send a message to an active match. |
+| `/api/members/messages/live` | WebSocket | Verified member | Receive refresh notifications after authenticating on the connection. |
+| `/api/members/safety/blocks` | `GET` | Verified member | List the member's blocks. |
+| `/api/members/safety/blocks/:id` | `PUT`, `DELETE` | Verified member | Block or unblock a member. |
+| `/api/members/safety/reports/:id` | `POST` | Verified member | Submit a private report and block the member. |
+| `/api/members/safety/reports` | `GET` | Master | List member reports. |
+| `/api/members/safety/reports/:id` | `PATCH` | Master | Update a report's status to `open` or `resolved`. |
 | `/api/members` | `POST` | Master | Create a member record with required profile fields. |
 | `/api/members/:id` | `PUT` | Master | Update a specific member record by ID. |
 | `/api/members/:id/password` | `PUT` | Master | Reset a member password. |
-| `/api/members/:id` | `DELETE` | No | Delete a member record by ID. |
-| `/api/members/filter` | `GET` | No | Return members matching name, sex (`gender` parameter), or age-range filters. |
+| `/api/members/:id` | `DELETE` | Owner or master | Delete a member record by ID. |
+| `/api/members/filter` | `GET` | Verified member | Filter reciprocally compatible members by name, sex, or age. |
 | `/api/members/notes` | `GET` | Yes | Return all notes for the authenticated user, newest first. |
 | `/api/members/notes` | `POST` | Yes | Create a new note associated with the authenticated user. |
 | `/api/members/notes/:id` | `PUT` | Yes | Update a specific note owned by the current user. |
 | `/api/members/notes/:id` | `DELETE` | Yes | Delete a note owned by the current user. |
 | `/api/members/aboutme` | `PATCH` | Yes | Update the authenticated user’s About Me content. |
-| `/api/members/profile-image/:id` | `GET` | No | Return the profile image URL for a member. |
-| `/api/members/profile-image/:id` | `POST` | No | Upload and save a new profile image for a member. |
-| `/` | `GET` | No | Home page showing filtered registrants and member cards. |
+| `/api/members/profile-image/:id` | `GET` | Verified member | Return an accessible member's profile image URL. |
+| `/api/members/profile-image/:id` | `POST` | Owner | Upload and save the member's profile image. |
+| `/` | `GET` | No | Redirect to the frontend. |
 
 The backend creates the `member_reactions` table on startup. Reactions are
 private to their owner and are deleted when either associated account is deleted.
 Existing `like` and `dislike` reactions are displayed as Date and Pass. The API
 continues accepting those old values and returns legacy `likes` and `dislikes`
 arrays for older frontends; Friend reactions appear only in the new `friends` array.
-Deploy the backend update before the frontend update.
+The discovery, block, report, match, and message tables are created on startup.
+Existing reactions are reconciled only after both members complete compatible
+discovery profiles; legacy `like` is treated as Date. Preference changes do not
+end existing matches. Changing or removing a qualifying reaction ends the match
+and disables sending while retaining history. Blocking hides conversations until
+unblocked, and reporting always blocks.
+
+Message `POST` requires `content` (up to 2,000 characters) and a UUIDv4
+`clientId`; retrying the same request is idempotent. History is returned newest
+page first in chronological order; use the oldest returned `id` as the `before`
+query parameter to fetch older messages. The WebSocket accepts the configured
+frontend origins and requires an initial `{"type":"authenticate","token":"..."}`
+message. It emits `ready` and generic `refresh` events; message content is
+retrieved through the authenticated HTTP API.
+
+### Rollout and Rollback
+
+Back up the MariaDB database, deploy the backend first, then deploy the frontend.
+The backend needs permission to create tables and indexes. This release changes
+the policy version, so members must accept the updated policies again. Existing
+members must complete discovery setup before new matches can be created. The
+discovery rules require a valid date of birth to calculate current age; a
+legacy stored age alone is not sufficient. Ensure the hosting proxy supports
+WebSocket upgrades and that the frontend origin is allowed by the backend;
+verify messaging and reconnects after deployment. The legacy
+password-registration endpoints remain disabled even if
+`ALLOW_PASSWORD_REGISTRATION` is set, because they bypass discovery controls.
+The previous public backend roster now redirects to the frontend.
+Legacy `/uploads` image files are no longer served as public URLs; accessible
+profiles receive their stored images through authenticated profile responses.
+Images hosted by external services remain subject to those services' access
+controls.
+
+For rollback, disable member access before reverting either application: older
+backends do not enforce the new compatibility and block rules. Restore the
+coordinated frontend/backend versions and a database backup only under the
+deployment operator's data-recovery procedure; do not drop the new tables as a
+routine rollback because they contain preferences, reports, and messages.
 
 ### Static and Home Routes
 
-- The home route (`/`) provides a dynamic admin panel to render registrant data from MariaDB.
+- The home route (`/`) redirects to the frontend.
 - Static assets served from:
   - `/public`
   - `/views`

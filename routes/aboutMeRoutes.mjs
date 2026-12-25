@@ -6,6 +6,8 @@ import { withProtectedResumeLink } from '../utils/resumeLink.mjs';
 import { MAXIMUM_AGE, MINIMUM_AGE } from '../config/policy.mjs';
 import authenticate from '../middleware/authentication.mjs';
 import requireVerifiedMember from '../middleware/requireVerifiedMember.mjs';
+import { discoveryVisibility } from '../utils/discoveryVisibility.mjs';
+import { inlineMemberImages } from '../utils/memberImages.mjs';
 const router = express.Router();
 dotenv.config();
 
@@ -25,7 +27,8 @@ router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
         aboutMeEntries.map((entry) => [String(entry.userId), entry.content || ''])
     );
 
-    const profiles = members.map((member) => ({
+    const visibility = await discoveryVisibility(req.user.id, members.map((member) => member._id));
+    const profiles = await Promise.all(members.filter((member) => visibility.has(String(member._id))).map(async (member) => inlineMemberImages({
       id: member._id,
       name: member.name,
       aboutMe: aboutMeByUserId.has(String(member._id))
@@ -33,17 +36,17 @@ router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
         : member.aboutMe || '',
       photo: member.photo || member.profileImage,
       profileImage: member.profileImage,
-      age: member.age,
+      age: visibility.get(String(member._id)).age,
       gender: member.gender,
       occupation: member.occupation || '',
       hobbies: member.hobbies || [],
       links: member.links || [],
       createdAt: member.createdAt,
-    }));
+    })));
 
     return res.status(200).json({ success: true, profiles });
   } catch (error) {
-    console.error('Error fetching about-me profiles:', error);
+    console.error('Error fetching about-me profiles:', error.name);
     return res.status(500).json({ message: 'Failed to fetch about-me profiles.' });
   }
 });

@@ -1,6 +1,10 @@
 import express from "express";
 import RegistrationModel from "../models/registration.mjs";
 import authenticate from '../middleware/authentication.mjs';
+import requireVerifiedMember from '../middleware/requireVerifiedMember.mjs';
+import { validate_route_param_id } from '../middleware/validate_request.mjs';
+import { discoveryVisibility } from '../utils/discoveryVisibility.mjs';
+import { inlineLegacyImage } from '../utils/memberImages.mjs';
 import multer from 'multer';
 
 const router = express.Router();
@@ -27,27 +31,28 @@ const getDefaultProfileImage = (gender) => {
 };
 
 // API to get profile image by user id
-router.get("/:id", async (req, res) => {
+router.get("/:id", authenticate, requireVerifiedMember, validate_route_param_id, async (req, res) => {
     const { id } = req.params;
 
     try {
         // Find the user in the database using _id
         const member = await RegistrationModel.findByPk(id);
 
-        if (!member) {
+        const visibility = await discoveryVisibility(req.user.id, [id]);
+        if (!member || !visibility.has(String(id))) {
             return res.status(404).json({
                 message: "Profile image not found",
             });
         }
 
-        const profileImageUrl = member.profileImage || getDefaultProfileImage(member.gender);
+        const profileImageUrl = await inlineLegacyImage(member.profileImage || getDefaultProfileImage(member.gender));
 
         // Respond with the profileImage URL
         res.json({
             profileImageUrl,
         });
     } catch (err) {
-        console.error("Error fetching profile image:", err);
+        console.error("Error fetching profile image:", err.name);
         res.status(500).json({
             message: "Something went wrong",
         });

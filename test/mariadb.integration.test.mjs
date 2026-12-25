@@ -6,6 +6,8 @@ import test from 'node:test';
 import mysql from 'mysql2/promise';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
+import path from 'node:path';
+import { mkdir, writeFile, unlink, rmdir } from 'node:fs/promises';
 import { POLICY_VERSION } from '../config/policy.mjs';
 
 const enabled = Boolean(process.env.TEST_DB_HOST && process.env.TEST_DB_NAME);
@@ -75,6 +77,8 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
   server.stdout.on('data', (chunk) => { output += chunk; });
   server.stderr.on('data', (chunk) => { output += chunk; });
   let masterId;
+  let uploadFixture;
+  let createdUploadDirectory = false;
   try {
     const base = `http://127.0.0.1:${port}`;
     let ready = false;
@@ -173,10 +177,37 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     }, token);
     const memberId = member.member._id;
     await db.execute(
-        'UPDATE registrations SET ageVerified = ?, policyVersion = ?, resumeSlug = ? WHERE _id = ?',
-        [true, POLICY_VERSION, `${slug}-member`, memberId],
+        'UPDATE registrations SET ageVerified = ?, policyVersion = ?, resumeSlug = ?, dateOfBirth = ? WHERE _id = ?',
+        [true, POLICY_VERSION, `${slug}-member`, '1996-01-01', memberId],
     );
     const memberToken = jwt.sign({ id: memberId, role: 'member' }, 'integration-test-secret');
+    await db.execute('UPDATE registrations SET gender = ?, age = ?, dateOfBirth = ? WHERE _id = ?',
+        ['female', 30, '1996-01-01', masterId]);
+    const discoveryProfile = {
+      answers: {
+        heightCm: 170, smoking: 'never', marijuana: 'never', drinking: 'never',
+        religion: 'other', hasPets: 'no', wantsPets: 'no', hasChildren: 'no', wantsChildren: 'no',
+      },
+      preferences: {
+        intents: ['date', 'friend'], age: { min: 21, max: 120 }, heightCm: null,
+        gender: null, smoking: null, marijuana: null, drinking: null, religion: null,
+        hasPets: null, wantsPets: null, hasChildren: null, wantsChildren: null,
+        openToDatingParent: true,
+      },
+    };
+    await request('/api/members/discovery/profile', 'PUT', discoveryProfile, token);
+    await request('/api/members/discovery/profile', 'PUT', discoveryProfile, memberToken);
+    const uploadDirectory = path.join(process.cwd(), 'public', 'uploads');
+    createdUploadDirectory = await mkdir(uploadDirectory, { recursive: true }) === uploadDirectory;
+    const fixtureName = `test-${randomBytes(8).toString('hex')}.png`;
+    uploadFixture = path.join(uploadDirectory, fixtureName);
+    await writeFile(uploadFixture, 'private-test-image', { flag: 'wx' });
+    await db.execute('UPDATE registrations SET profileImage = ? WHERE _id = ?', [`/uploads/${fixtureName}`, memberId]);
+    const visibleProfile = await request(`/api/members/${memberId}`, 'GET', undefined, token);
+    assert.equal(visibleProfile.profileImage, `data:image/png;base64,${Buffer.from('private-test-image').toString('base64')}`);
+    for (const prefix of ['/uploads/', '/public/uploads/', '/%75ploads/']) {
+      assert.equal((await fetch(`${base}${prefix}${fixtureName}`)).status, 404);
+    }
     const reactionRequest = (method, targetId, reaction, authToken = token) => fetch(
         `${base}/api/members/reactions${targetId ? `/${targetId}` : ''}`,
         {
@@ -243,11 +274,9 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     const filtered = await request('/api/members/filter?name=MEMBER&gender=MALE', 'GET', undefined, token);
     assert.ok(filtered.some((item) => item._id === member.member._id));
     await db.execute('UPDATE registrations SET gender = ?, age = ? WHERE _id = ?', ['female', 30, masterId]);
-    const home = await fetch(`${base}/?gender=MALE&minAge=21`);
-    assert.equal(home.status, 200);
-    const malePage = await home.text();
-    assert.match(malePage, /Test Member/);
-    assert.doesNotMatch(malePage, /Master User/);
+    const home = await fetch(`${base}/?gender=MALE&minAge=21`, { redirect: 'manual' });
+    assert.equal(home.status, 302);
+    assert.equal(home.headers.get('location'), 'https://socialmatch.tigerhost.domains');
     for (const endpoint of ['/api/members?gender=MALE', '/api/members/filter?gender=MALE']) {
       const results = await request(endpoint, 'GET', undefined, token);
       assert.ok(results.some((item) => item._id === member.member._id));
@@ -255,12 +284,6 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     }
     for (const sex of ['other', 'intersex']) {
       await db.execute('UPDATE registrations SET gender = ? WHERE _id = ?', [sex, masterId]);
-      const page = await fetch(`${base}/?gender=${sex.toUpperCase()}`);
-      assert.equal(page.status, 200);
-      const html = await page.text();
-      assert.match(html, new RegExp(`<option value="${sex}"\\s+selected\\s*>`));
-      assert.match(html, /Master User/);
-      assert.doesNotMatch(html, /Test Member/);
       const results = await request(`/api/members/filter?gender=${sex.toUpperCase()}`, 'GET', undefined, token);
       assert.ok(results.some((item) => item._id === masterId));
       assert.ok(!results.some((item) => item._id === member.member._id));
@@ -268,6 +291,7 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
       assert.ok(allMembers.some((item) => item._id === masterId));
       assert.ok(!allMembers.some((item) => item._id === member.member._id));
     }
+    await db.execute('UPDATE registrations SET ageVerified = ?, dateOfBirth = ? WHERE _id = ?', [false, null, memberId]);
     const memberLogin = await request('/api/login', 'POST', {
       email: memberEmail, password: 'integration-test-password',
     });
@@ -292,6 +316,14 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
       const exited = new Promise((resolve) => server.once('exit', resolve));
       server.kill('SIGTERM');
       await exited;
+    }
+    if (uploadFixture) await unlink(uploadFixture);
+    if (createdUploadDirectory) {
+      try {
+        await rmdir(path.join(process.cwd(), 'public', 'uploads'));
+      } catch (error) {
+        if (error.code !== 'ENOTEMPTY') throw error;
+      }
     }
     const [remainingTables] = await db.execute(
         'SELECT table_name FROM information_schema.tables WHERE table_schema = ?',
@@ -428,7 +460,7 @@ test('promotes only configured, existing verified accounts without changing othe
   }
 });
 
-test('demo seed is opt-in, preserves accounts, and creates visible non-login profiles', {
+test('demo seed is opt-in, preserves accounts, and keeps incomplete profiles out of discovery', {
   skip: !enabled,
   timeout: 60000,
 }, async () => {
@@ -563,17 +595,9 @@ test('demo seed is opt-in, preserves accounts, and creates visible non-login pro
     const response = await fetch(`${base}/api/members`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(response.status, 200);
     const profiles = await response.json();
-    assert.equal(profiles.filter((profile) => profile.name.startsWith('Demo ')).length, 10);
-    const home = await fetch(`${base}/`);
-    assert.equal(home.status, 200);
-    const html = await home.text();
-    assert.equal((html.match(/src="\/images\/BlackMalePro\.png"/g) || []).length, 5);
-    assert.equal((html.match(/src="\/images\/BlackFemalePro\.png"/g) || []).length, 5);
-    assert.ok(html.includes(`src="/images/female.png" alt="Existing Viewer's profile picture"`));
-    const legacyPhoto = rows.find((row) => row.gender === 'male');
-    await db.execute('UPDATE registrations SET photo = ? WHERE _id = ?', ['/images/male.png', legacyPhoto._id]);
-    const legacyHtml = await (await fetch(`${base}/`)).text();
-    assert.ok(legacyHtml.includes(`src="/images/male.png" alt="${legacyPhoto.name}'s profile picture"`));
+    assert.equal(profiles.filter((profile) => profile.name.startsWith('Demo ')).length, 0);
+    const home = await fetch(`${base}/`, { redirect: 'manual' });
+    assert.equal(home.status, 302);
     for (const image of ['/images/BlackMalePro.png', '/images/BlackFemalePro.png']) {
       const photo = await fetch(`${base}${image}`);
       assert.equal(photo.status, 200);

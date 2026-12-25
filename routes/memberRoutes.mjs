@@ -13,6 +13,8 @@ import upload from '../config/multer.mjs';
 import { Op } from 'sequelize';
 import { caseInsensitiveRegexp } from '../utils/caseInsensitiveRegexp.mjs';
 import { SEX_FILTERS } from '../utils/sexFilter.mjs';
+import { discoveryVisibility } from '../utils/discoveryVisibility.mjs';
+import { inlineMemberImages } from '../utils/memberImages.mjs';
 
 const router = express.Router();
 
@@ -26,6 +28,35 @@ const PRIVATE_FIELDS = ['password', 'role', 'email', 'emailVerified', 'oauthAcco
 const hiddenFields = (req) => (
   req.user?.role === 'master' ? ['password'] : PRIVATE_FIELDS
 );
+const visibleProfiles = async (req, members, management = false) => {
+  if (management && req.user?.role === 'master') {
+    return Promise.all(members.map((member) => inlineMemberImages(withPresenceStatus(member.toJSON()))));
+  }
+  const visibility = await discoveryVisibility(req.user.id, members.map((member) => member._id));
+  const visible = members.flatMap((member) => {
+    const allowed = visibility.get(String(member._id));
+    if (!allowed) return [];
+    return [{
+      ...withPresenceStatus(member.toJSON()),
+      ...(allowed.answers ? { discoveryAnswers: allowed.answers } : {}),
+      ...(Number.isInteger(allowed.age) ? { age: allowed.age } : {}),
+      compatibleIntents: allowed.compatibleIntents,
+    }];
+  });
+  return Promise.all(visible.map(inlineMemberImages));
+};
+const matchesAgeFilter = (profile, query) => {
+  const parsed = (value) => value === undefined || value === '' || !Number.isFinite(Number(value))
+    ? null : Number(value);
+  const exact = parsed(query.age);
+  const min = parsed(query.minAge);
+  const max = parsed(query.maxAge);
+  if (exact === null && min === null && max === null) return true;
+  return typeof profile.age === 'number' &&
+    (exact === null || profile.age === exact) &&
+    (min === null || profile.age >= min) &&
+    (max === null || profile.age <= max);
+};
 
 // ========================== ROUTES ==========================
 
@@ -49,7 +80,7 @@ router.delete('/', authenticate, requireMaster, async (req, res) => {
 // RETRIEVE ALL MEMBERS OR FILTER BY QUERY PARAMETERS
 router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
   try {
-    const { name, age, gender, minAge, maxAge } = req.query;
+    const { name, gender } = req.query;
     const filters = visibleMembers(req);
     const textFilters = [];
 
@@ -63,36 +94,13 @@ router.get('/', authenticate, requireVerifiedMember, async (req, res) => {
     }
     if (textFilters.length) filters[Op.and] = textFilters;
 
-    if (age !== undefined && age !== '') {
-      const parsedAge = Number(age);
-      if (!Number.isNaN(parsedAge)) {
-        filters.age = parsedAge;
-      }
-    }
-
-    if (minAge !== undefined || maxAge !== undefined) {
-      filters.age = filters.age && typeof filters.age === 'object' ? filters.age : {};
-
-      if (minAge !== undefined && minAge !== '') {
-        const parsedMinAge = Number(minAge);
-        if (!Number.isNaN(parsedMinAge)) {
-          filters.age[Op.gte] = parsedMinAge;
-        }
-      }
-
-      if (maxAge !== undefined && maxAge !== '') {
-        const parsedMaxAge = Number(maxAge);
-        if (!Number.isNaN(parsedMaxAge)) {
-          filters.age[Op.lte] = parsedMaxAge;
-        }
-      }
-    }
-
-    const results = (await Member.findAll({ where: filters, attributes: { exclude: hiddenFields(req) } }))
-        .map((member) => withPresenceStatus(member.toJSON()));
-    return res.status(200).json(results);
+    const results = await visibleProfiles(req, await Member.findAll({
+      where: filters, attributes: { exclude: hiddenFields(req) },
+    }), req.query.management === 'true');
+    return res.status(200).json(results.filter((profile) => matchesAgeFilter(profile, req.query)));
   } catch (e) {
-    res.status(500).json({ errors: e.message });
+    console.error('Failed to load members:', e.name);
+    res.status(500).json({ message: 'Members could not be loaded.' });
   }
 });
 
@@ -247,7 +255,7 @@ router.delete('/:id', authenticate, validate_route_param_id, async (req, res) =>
 
 // RETRIEVE BY FILTER (NAME, GENDER, OR AGE RANGE)
 router.get('/filter', authenticate, requireVerifiedMember, async (req, res) => {
-  const { name, gender, age, minAge, maxAge } = req.query;
+  const { name, gender } = req.query;
 
   try {
     const filters = visibleMembers(req);
@@ -263,40 +271,17 @@ router.get('/filter', authenticate, requireVerifiedMember, async (req, res) => {
     }
     if (textFilters.length) filters[Op.and] = textFilters;
 
-    if (age !== undefined && age !== '') {
-      const parsedAge = Number(age);
-      if (!Number.isNaN(parsedAge)) {
-        filters.age = parsedAge;
-      }
-    }
-
-    if (minAge !== undefined || maxAge !== undefined) {
-      filters.age = filters.age && typeof filters.age === 'object' ? filters.age : {};
-
-      if (minAge !== undefined && minAge !== '') {
-        const parsedMinAge = Number(minAge);
-        if (!Number.isNaN(parsedMinAge)) {
-          filters.age[Op.gte] = parsedMinAge;
-        }
-      }
-
-      if (maxAge !== undefined && maxAge !== '') {
-        const parsedMaxAge = Number(maxAge);
-        if (!Number.isNaN(parsedMaxAge)) {
-          filters.age[Op.lte] = parsedMaxAge;
-        }
-      }
-    }
-
-    const filtered_data = (await Member.findAll({ where: filters, attributes: { exclude: hiddenFields(req) } }))
-        .map((member) => withPresenceStatus(member.toJSON()));
+    const filtered_data = (await visibleProfiles(req, await Member.findAll({
+      where: filters, attributes: { exclude: hiddenFields(req) },
+    }))).filter((profile) => matchesAgeFilter(profile, req.query));
     if (filtered_data.length === 0) {
       return res.status(404).json({ message: 'No members found matching the criteria.' });
     }
 
     return res.status(200).json(filtered_data);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('Failed to filter members:', e.name);
+    res.status(500).json({ message: 'Members could not be loaded.' });
   }
 });
 
@@ -307,13 +292,14 @@ router.get('/:id', authenticate, requireVerifiedMember, validate_route_param_id,
       where: { _id: req.params.id, ...visibleMembers(req) },
       attributes: { exclude: hiddenFields(req) },
     });
-    const get_one = member && withPresenceStatus(member.toJSON());
+    const [get_one] = await visibleProfiles(req, member ? [member] : []);
     if (!get_one) {
       return res.status(404).json({ error: 'Member not found' });
     }
     return res.status(200).json(get_one);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('Failed to load member:', e.name);
+    res.status(500).json({ message: 'The member could not be loaded.' });
   }
 });
 

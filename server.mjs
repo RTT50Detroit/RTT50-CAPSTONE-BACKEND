@@ -1,13 +1,11 @@
 import express from 'express';
 import './config/env.mjs';
-import { Op } from 'sequelize';
 import conn from './config/db.mjs';
 import {logger} from './middleware/logger.mjs';
 
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import Registration from './models/registration.mjs';
 import './models/about.mjs';
 import './models/ageBlock.mjs';
 import './models/feedback.mjs';
@@ -16,13 +14,17 @@ import './models/resumeInvite.mjs';
 import './models/resumeInviteBinding.mjs';
 import './models/oauthHandoff.mjs';
 import './models/memberReaction.mjs';
+import './models/discoveryProfile.mjs';
+import './models/memberBlock.mjs';
+import './models/memberReport.mjs';
+import './models/memberMatch.mjs';
+import './models/memberMessage.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
 import promoteMasterUsers from './utils/promoteMasterUsers.mjs';
 import seedDemoMembers from './utils/seedDemoMembers.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
-import { caseInsensitiveRegexp } from './utils/caseInsensitiveRegexp.mjs';
-import { SEX_FILTERS } from './utils/sexFilter.mjs';
-import { corsOptions } from './config/frontend.mjs';
+import { corsOptions, frontendUrl } from './config/frontend.mjs';
+import { attachMessageSocket } from './utils/messageSocket.mjs';
 
 const isProduction = process.env.APP_ENV === 'production' ||
   process.env.NODE_ENV === 'production';
@@ -38,7 +40,6 @@ const app = express();
 const db_port = process.env.PORT || 5000;
 const backendDirectory = path.dirname(fileURLToPath(import.meta.url));
 const publicDirectory = path.join(backendDirectory, 'public');
-const legacyUploadDirectory = path.join(backendDirectory, 'routes', 'uploads');
 await conn();
 await ensureMasterUser();
 await promoteMasterUsers();
@@ -76,6 +77,12 @@ const ProfileImageRoutes = await import('./routes/profileImageRoutes.mjs').then(
     module => module.default);
 const MemberReactionRoutes = await import('./routes/memberReactionRoutes.mjs').then(
     module => module.default);
+const DiscoveryRoutes = await import('./routes/discoveryRoutes.mjs').then(
+    module => module.default);
+const MemberSafetyRoutes = await import('./routes/memberSafetyRoutes.mjs').then(
+    module => module.default);
+const MemberMessageRoutes = await import('./routes/memberMessageRoutes.mjs').then(
+    module => module.default);
 
 // Route Definitions
 app.use('/api/register', RegistrationRoutes);
@@ -89,6 +96,9 @@ app.use('/api/integrations/relationship-resume', ResumeLinkRoutes);
 app.use('/api/members/aboutme', AboutMeRoutes);
 app.use('/api/members/profile-image', ProfileImageRoutes);
 app.use('/api/members/reactions', MemberReactionRoutes);
+app.use('/api/members/discovery', DiscoveryRoutes);
+app.use('/api/members/safety', MemberSafetyRoutes);
+app.use('/api/members/messages', MemberMessageRoutes);
 app.use('/api/members', MemberRoutes);
 
 // Set configuration settings - key/value pairs
@@ -97,60 +107,27 @@ app.set('views', './views'); // .ejs files are located
 app.set('view engine', 'ejs');
 
 // Serve static files
+app.use((req, res, next) => {
+  let pathname;
+  try {
+    pathname = path.posix.normalize(decodeURIComponent(req.path)).toLowerCase();
+  } catch {
+    return res.status(400).json({ message: 'Invalid path.' });
+  }
+  if (pathname === '/uploads' || pathname.startsWith('/uploads/') ||
+      pathname === '/public/uploads' || pathname.startsWith('/public/uploads/')) {
+    return res.status(404).json({ message: 'File not found.' });
+  }
+  return next();
+});
 app.use(express.static('views'));
 app.use(express.static(publicDirectory));
-app.use('/uploads', express.static(path.join(publicDirectory, 'uploads')));
-app.use('/uploads', express.static(legacyUploadDirectory));
 
 // need for css to work on home route
 app.use('/public', express.static(publicDirectory));
 
 // Route Home
-app.get('/', async (req, res) => {
-  try {
-    const { gender, minAge, maxAge } = req.query;
-    const query = {};
-    const conditions = [];
-
-    const normalizedGender = gender ? String(gender).trim().toLowerCase() : '';
-    if (SEX_FILTERS.includes(normalizedGender)) {
-      conditions.push(caseInsensitiveRegexp('gender', `^${normalizedGender}$`));
-    }
-
-    if (minAge !== undefined && minAge !== '') {
-      const parsedMinAge = Number(minAge);
-      if (!Number.isNaN(parsedMinAge)) {
-        conditions.push({ age: { [Op.gte]: parsedMinAge } });
-      }
-    }
-
-    if (maxAge !== undefined && maxAge !== '') {
-      const parsedMaxAge = Number(maxAge);
-      if (!Number.isNaN(parsedMaxAge)) {
-        conditions.push({ age: { [Op.lte]: parsedMaxAge } });
-      }
-    }
-
-    if (conditions.length > 0) {
-      query[Op.and] = conditions;
-    }
-
-    const registrants = await Registration.findAll({ where: query, order: [['createdAt', 'DESC']] });
-    res.render('home', {
-      registrants,
-      filters: {
-        gender: normalizedGender,
-        minAge: minAge || '',
-        maxAge: maxAge || '',
-      }
-    });
-  }
-  catch (err) {
-    // Log errors and respond with a 500 status
-    logger.error(`Error loading data: ${err.message}`);
-    res.status(500).send('Error loading data.');
-  }
-});
+app.get('/', (req, res) => res.redirect(frontendUrl));
 
 // 404 handler for undefined routes
 app.use((req, res) => {
@@ -158,6 +135,7 @@ app.use((req, res) => {
 });
 
 // Starts the server
-app.listen(db_port, () => {
+const server = app.listen(db_port, () => {
   logger.info(`Server is running on http://localhost:${db_port}`);
 });
+attachMessageSocket(server);
