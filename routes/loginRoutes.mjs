@@ -31,7 +31,7 @@ router.post(['/', '/login'], async (req, res) => {
     }
 
     // Validate password
-    const isPasswordValid = await bcrypt.compare(password, registrant.password);
+    const isPasswordValid = registrant.password && await bcrypt.compare(password, registrant.password);
 
     if (!isPasswordValid) {
       console.log('Password validation failed!');

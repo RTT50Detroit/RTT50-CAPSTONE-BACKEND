@@ -120,6 +120,18 @@ accounts on a later restart. Removing it does not revoke existing master roles;
 revocation requires updating the accounts separately. This setting does not
 change the existing `MASTER_EMAIL` and `MASTER_PASSWORD` behavior.
 
+To add the 10 fictional demo profiles, set `SEED_DEMO_MEMBERS=true` in the
+backend hosting environment and restart the backend. Check the startup log for
+the number created and existing accounts skipped. Remove the setting and restart
+afterward; otherwise missing demo profiles will be recreated on later restarts.
+Existing accounts are never updated or deleted by the seed. Demo profiles have
+no password or OAuth account and use the uploaded backend image files. They are
+marked age-verified only so they appear in the member directory; no actual
+identity verification or policy acceptance is recorded.
+
+Do **not** upload a seed SQL file to a hosted database replacement importer:
+that operation can drop existing tables. The seed above runs through the app.
+
 ### Deployment
 
 Configure the hosting service to use the repository root (the directory
@@ -182,6 +194,7 @@ GITHUB_CALLBACK_URL=https://smbe.tigerhost.domains/api/auth/github/callback
 MASTER_EMAIL=<master_account_email>
 MASTER_PASSWORD=<master_account_password>
 MASTER_PROMOTION_EMAILS=<verified_existing_email_1>,<verified_existing_email_2>
+SEED_DEMO_MEMBERS=false
 ```
 Replace placeholders with your actual configuration details. `DB_PORT` defaults
 to 3306. TLS is enabled by default with certificate verification disabled, as

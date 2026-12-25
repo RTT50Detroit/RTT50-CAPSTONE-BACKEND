@@ -18,6 +18,7 @@ import './models/oauthHandoff.mjs';
 import './models/memberReaction.mjs';
 import ensureMasterUser from './utils/ensureMasterUser.mjs';
 import promoteMasterUsers from './utils/promoteMasterUsers.mjs';
+import seedDemoMembers from './utils/seedDemoMembers.mjs';
 import { startEligibilitySweep } from './utils/eligibility.mjs';
 import { caseInsensitiveRegexp } from './utils/caseInsensitiveRegexp.mjs';
 import { SEX_FILTERS } from './utils/sexFilter.mjs';
@@ -41,6 +42,11 @@ const legacyUploadDirectory = path.join(backendDirectory, 'routes', 'uploads');
 await conn();
 await ensureMasterUser();
 await promoteMasterUsers();
+try {
+  await seedDemoMembers();
+} catch (error) {
+  logger.error(`Demo seed failed: ${error.message}. Check the database before retrying.`);
+}
 startEligibilitySweep();
 
 app.use(cors(corsOptions));

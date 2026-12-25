@@ -67,6 +67,7 @@ test('application starts without MongoDB and serves MariaDB-backed routes', { sk
     RESUME_INTEGRATION_SECRET: 'integration-test-integration-secret',
     MASTER_EMAIL: email,
     MASTER_PASSWORD: 'integration-test-password',
+    SEED_DEMO_MEMBERS: 'false',
   };
   delete env.MONGO_URI;
   const server = spawn(process.execPath, ['app.cjs'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -372,6 +373,7 @@ test('promotes only configured, existing verified accounts without changing othe
       PORT: String(port),
       JWT_SECRET: 'master-promotion-test-secret',
       MASTER_PROMOTION_EMAILS: configured,
+      SEED_DEMO_MEMBERS: 'false',
     };
     delete env.MASTER_EMAIL;
     delete env.MASTER_PASSWORD;
@@ -423,5 +425,180 @@ test('promotes only configured, existing verified accounts without changing othe
     }
     if (ids.length) await Registration.destroy({ where: { _id: ids } });
     await sequelize.close();
+  }
+});
+
+test('demo seed is opt-in, preserves accounts, and creates visible non-login profiles', {
+  skip: !enabled,
+  timeout: 60000,
+}, async () => {
+  const database = process.env.TEST_DB_NAME;
+  assert.match(database, /_test$/, 'TEST_DB_NAME must identify a dedicated database ending in _test');
+  const db = await mysql.createConnection({
+    host: process.env.TEST_DB_HOST,
+    port: Number(process.env.TEST_DB_PORT || 3306),
+    user: process.env.TEST_DB_USER,
+    password: process.env.TEST_DB_PASSWORD,
+    database,
+    ...(process.env.TEST_DB_SSL === 'true' ? { ssl: { rejectUnauthorized: false } } : {}),
+  });
+  let server;
+  let output = '';
+  let canCleanup = false;
+  let triggerCreated = false;
+  const triggerName = `demo_seed_test_${randomBytes(6).toString('hex')}`;
+  const viewerId = randomBytes(12).toString('hex');
+  const viewerEmail = `viewer-${randomBytes(8).toString('hex')}@example.invalid`;
+  const port = await new Promise((resolve, reject) => {
+    const listener = net.createServer();
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', () => {
+      const value = listener.address().port;
+      listener.close(() => resolve(value));
+    });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const env = {
+    ...process.env,
+    NODE_ENV: 'production',
+    APP_ENV: 'production',
+    PORT: String(port),
+    DB_HOST: process.env.TEST_DB_HOST,
+    DB_PORT: process.env.TEST_DB_PORT || '3306',
+    DB_USER: process.env.TEST_DB_USER,
+    DB_PASSWORD: process.env.TEST_DB_PASSWORD,
+    DB_NAME: database,
+    DB_SSL: process.env.TEST_DB_SSL === 'true' ? 'true' : 'false',
+    DB_SSL_REJECT_UNAUTHORIZED: 'false',
+    JWT_SECRET: 'demo-seed-test-secret',
+  };
+  delete env.MASTER_EMAIL;
+  delete env.MASTER_PASSWORD;
+  delete env.MASTER_PROMOTION_EMAILS;
+  delete env.SEED_DEMO_MEMBERS;
+  const stopServer = async () => {
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exited = new Promise((resolve) => server.once('exit', resolve));
+      server.kill('SIGTERM');
+      await exited;
+    }
+    server = undefined;
+  };
+  const startServer = async (seedSetting) => {
+    output = '';
+    const serverEnv = { ...env };
+    if (seedSetting !== undefined) serverEnv.SEED_DEMO_MEMBERS = seedSetting;
+    server = spawn(process.execPath, ['app.cjs'], {
+      env: serverEnv, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stdout.on('data', (chunk) => { output += chunk; });
+    server.stderr.on('data', (chunk) => { output += chunk; });
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      if (server.exitCode !== null || server.signalCode !== null) {
+        throw new Error(`Server exited during startup: ${output}`);
+      }
+      try {
+        if ((await fetch(`${base}/api/auth/providers`)).ok) return;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+    throw new Error(`Server did not start: ${output}`);
+  };
+  try {
+    const [existingTables] = await db.execute(
+        'SELECT table_name FROM information_schema.tables WHERE table_schema = ?', [database],
+    );
+    const existing = new Set(existingTables.map((row) => row.table_name));
+    for (const table of ['registrations', 'resume_invites', 'resume_invite_bindings']) {
+      if (existing.has(table)) {
+        const [rows] = await db.query(`SELECT COUNT(*) AS count FROM \`${table}\``);
+        assert.equal(Number(rows[0].count), 0, `Test table ${table} must be empty`);
+      }
+    }
+    canCleanup = true;
+    await startServer();
+    let [rows] = await db.execute('SELECT COUNT(*) AS count FROM registrations');
+    assert.equal(Number(rows[0].count), 0);
+    await db.execute(
+        `INSERT INTO registrations
+         (_id, __v, createdAt, updatedAt, name, age, ageVerified, gender, email, role, oauthAccounts,
+          emailVerified, isOnline, aboutMe, occupation, hobbies, links, policyVersion, resumeSlug)
+         VALUES (?, 0, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3), 'Existing Viewer', 35, 1, 'other', ?,
+          'member', '[]', 0, 0, '', 'Keep Existing', '[]', '[]', ?, ?)`,
+        [viewerId, viewerEmail, POLICY_VERSION, `viewer-${viewerId}`],
+    );
+    await stopServer();
+    await startServer('true');
+    assert.match(output, /Demo seed: 10 created, 0 existing account\(s\) skipped/);
+    [rows] = await db.execute(
+        `SELECT _id, name, age, gender, email, password, role, emailVerified, ageVerified, oauthAccounts,
+         profileImage, occupation, policyVersion FROM registrations WHERE email LIKE 'demo.%@example.invalid'`,
+    );
+    assert.equal(rows.length, 10);
+    assert.equal(rows.filter((row) => row.gender === 'male').length, 5);
+    assert.equal(rows.filter((row) => row.gender === 'female').length, 5);
+    assert.equal(new Set(rows.map((row) => row.name)).size, 10);
+    assert.equal(new Set(rows.map((row) => row.age)).size, 10);
+    assert.equal(new Set(rows.map((row) => row.occupation)).size, 10);
+    const demoIds = rows.map((row) => row._id);
+    for (const row of rows) {
+      assert.match(row.name, /^Demo /);
+      assert.equal(row.role, 'member');
+      assert.equal(row.password, null);
+      assert.equal(row.emailVerified, 0);
+      assert.equal(row.ageVerified, 1);
+      assert.equal(row.policyVersion, null);
+      assert.deepEqual(JSON.parse(row.oauthAccounts), []);
+      assert.equal(row.profileImage, row.gender === 'male'
+        ? '/images/BlackMalePro.png' : '/images/BlackFemalePro.png');
+    }
+    const login = await fetch(`${base}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: rows[0].email, password: 'anything' }),
+    });
+    assert.equal(login.status, 401);
+    const token = jwt.sign({ id: viewerId, role: 'member' }, env.JWT_SECRET);
+    const response = await fetch(`${base}/api/members`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(response.status, 200);
+    const profiles = await response.json();
+    assert.equal(profiles.filter((profile) => profile.name.startsWith('Demo ')).length, 10);
+    for (const image of ['/images/BlackMalePro.png', '/images/BlackFemalePro.png']) {
+      const photo = await fetch(`${base}${image}`);
+      assert.equal(photo.status, 200);
+      assert.match(photo.headers.get('content-type'), /^image\/png/);
+    }
+    const preservedId = rows[0]._id;
+    await db.execute('UPDATE registrations SET name = ?, occupation = ? WHERE _id = ?', [
+      'Existing Account', 'Preserve This', preservedId,
+    ]);
+    await stopServer();
+    await startServer('true');
+    assert.match(output, /Demo seed: 0 created, 10 existing account\(s\) skipped/);
+    [rows] = await db.execute('SELECT name, occupation FROM registrations WHERE _id = ?', [preservedId]);
+    assert.deepEqual(rows[0], { name: 'Existing Account', occupation: 'Preserve This' });
+    [rows] = await db.execute('SELECT name, occupation FROM registrations WHERE _id = ?', [viewerId]);
+    assert.deepEqual(rows[0], { name: 'Existing Viewer', occupation: 'Keep Existing' });
+    await stopServer();
+    await db.query('DELETE FROM registrations WHERE _id IN (?)', [demoIds]);
+    await db.query(
+        `CREATE TRIGGER ${mysql.escapeId(triggerName)} BEFORE INSERT ON registrations FOR EACH ROW
+         SET NEW.email = IF(NEW.email = 'demo.maya@example.invalid', NULL, NEW.email)`,
+    );
+    triggerCreated = true;
+    await startServer('true');
+    assert.match(output, /Demo seed failed:/);
+    [rows] = await db.execute("SELECT COUNT(*) AS count FROM registrations WHERE email LIKE 'demo.%@example.invalid'");
+    assert.equal(Number(rows[0].count), 0);
+    [rows] = await db.execute('SELECT name, occupation FROM registrations WHERE _id = ?', [viewerId]);
+    assert.deepEqual(rows[0], { name: 'Existing Viewer', occupation: 'Keep Existing' });
+  } finally {
+    await stopServer();
+    if (triggerCreated) await db.query(`DROP TRIGGER ${mysql.escapeId(triggerName)}`);
+    if (canCleanup) {
+      await db.execute("DELETE FROM registrations WHERE email LIKE 'demo.%@example.invalid' OR _id = ?", [viewerId]);
+    }
+    await db.end();
   }
 });
