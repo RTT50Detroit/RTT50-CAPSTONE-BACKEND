@@ -564,6 +564,16 @@ test('demo seed is opt-in, preserves accounts, and creates visible non-login pro
     assert.equal(response.status, 200);
     const profiles = await response.json();
     assert.equal(profiles.filter((profile) => profile.name.startsWith('Demo ')).length, 10);
+    const home = await fetch(`${base}/`);
+    assert.equal(home.status, 200);
+    const html = await home.text();
+    assert.equal((html.match(/src="\/images\/BlackMalePro\.png"/g) || []).length, 5);
+    assert.equal((html.match(/src="\/images\/BlackFemalePro\.png"/g) || []).length, 5);
+    assert.ok(html.includes(`src="/images/female.png" alt="Existing Viewer's profile picture"`));
+    const legacyPhoto = rows.find((row) => row.gender === 'male');
+    await db.execute('UPDATE registrations SET photo = ? WHERE _id = ?', ['/images/male.png', legacyPhoto._id]);
+    const legacyHtml = await (await fetch(`${base}/`)).text();
+    assert.ok(legacyHtml.includes(`src="/images/male.png" alt="${legacyPhoto.name}'s profile picture"`));
     for (const image of ['/images/BlackMalePro.png', '/images/BlackFemalePro.png']) {
       const photo = await fetch(`${base}${image}`);
       assert.equal(photo.status, 200);
